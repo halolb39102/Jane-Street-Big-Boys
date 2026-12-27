@@ -64,7 +64,7 @@ Byte 1: `{write, space[2:0], addr[11:8]}`. Byte 2: `addr[7:0]`. For a read, byte
 | 0x11 + 4t | POLY | 15:0 |
 | 0x12 + 4t | START | 8:0 |
 
-Starting a thread clears its registers, flags, queue and FIFOs and releases its wires. Stopping releases its wires.
+Starting a thread clears its registers, its flags in space 4, its MARK, queue and FIFOs, and releases its wires. Stopping empties its queue and releases its wires. Neither changes STATUS: a LOST bit from an earlier run stays, and `jmp lost` sees it. Drivers clear STATUS before a start.
 
 **Log word:** `{time[21:0], pins[9:0]}`.
 
@@ -97,6 +97,8 @@ module hs_fifo #(parameter W = 8, LOG2 = 2) (input clk, rst_n, flush,
 module hs_actq (input clk, rst_n, flush, replay, input [21:0] now,
     input push, input [21:0] t, input [9:0] act, output full,
     output late,                      // high for one clock when an action leaves after its time
+    // To change the pad on edge T, val and oe change on edge T - 1: hs_actq compares the head with now + 1, and hs_pads
+    // adds the last register. now is the NOW count itself, in every module (docs/isa.md, "Clock edge k").
     output reg [3:0] val, oe);        // this thread's four wires
 // act = {b_en, b_oe, b_val, b_wire[1:0], a_en, a_oe, a_val, a_wire[1:0]}
 // Open drain is applied before the queue: driving 1 on an open-drain wire arrives as oe = 0.
@@ -112,7 +114,7 @@ With `HS_TRACE` defined, `hs_core` has these outputs. One finished instruction p
 
 `tr_valid`, `tr_tid[1:0]`, `tr_pc[8:0]`, `tr_ir[31:0]`, `tr_T[25:0]`, `tr_X`, `tr_Y`, `tr_OSR`, `tr_ISR`, `tr_CRC` [15:0], `tr_CNT[7:0]`, `tr_PER[19:0]`, `tr_to`, `tr_lin`, `tr_mis`, `tr_ev[3:0]`
 
-All values are after the instruction. The model gives the same fields through `Chip.on_retire`. Compare the sequence of instructions per thread, **not** the clock on which they finish: the promise says that clock is free.
+`halt` counts as a finished instruction. An illegal word does not. All values are after the instruction. The model gives the same fields through `Chip.on_retire`. Compare the sequence of instructions per thread, **not** the clock on which they finish: the promise says that clock is free. Stop comparing a thread once its LOST or LATE bit is up in either one, because these may come at slightly different moments.
 
 With `HS_TRACE` defined, `hs_core` also has the input `stall_req`. While it is 1, no instruction may finish. Tests and proofs drive it to show that results do not change.
 

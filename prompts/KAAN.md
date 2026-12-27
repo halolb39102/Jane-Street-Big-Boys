@@ -125,7 +125,7 @@ tools/hindsight/ideal.py is the referee for the RTL. Today it is a design probe.
    tools/hindsight/tests/test_isa.py whose name says it. Give me a table: sentence, test. I expect 80 to 150 tests.
 2. Known gaps to close:
    - time is unlimited in the model but 22 bits in hardware. Give the same visible results: T wraps to 26 bits, AGE
-     and GAP saturate at 16 bits, times older than 2^20 raise LOST
+     and GAP saturate at 16 bits, and "Falling behind" in docs/isa.md
    - idle entries every 2^19 clocks take places in the log. Count them when deciding what is overwritten
    - RX FIFOs of 4 bytes: push waits when full. Let tests choose between a host that reads and one that does not
    - freeze and replay mode, as in docs/interfaces.md

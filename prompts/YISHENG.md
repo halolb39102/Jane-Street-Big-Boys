@@ -195,8 +195,8 @@ When history is gone:
 - The log is a ring of 1024. If the writer is about to overwrite the entry the walker stands on, the thread has lost
   its place. Detect it exactly, with a comparison when the writer moves, and keep it sticky. Do not compare
   distances: 11-bit counts wrap.
-- The same for each mark. A mark also dies when it is 2^20 clocks old. Idle entries come every 2^19 clocks, so
-  counting them is enough. Show that your way never calls a dead mark alive.
+- The same for each mark. A mark also dies when it is 2^20 clocks old. Counting idle entries is NOT
+  enough (docs/rtl-notes.md, trap E): compare the ages in turn and keep a sticky bit.
 
 Get these right:
 - Never report settled on a guess. A wrong 1 here corrupts data silently. A wrong 0 only costs time, and the promise
@@ -235,8 +235,8 @@ Implement:
 - TIME group: adv, adv REG, mark, back, sync. T is 22 bits of clocks plus 4 bits of sixteenths.
 - CTL group: nop, halt, freeze. Group 7 halts the thread and raises ILLEGAL.
 - Start and stop from the host, as in docs/interfaces.md. Starting while the thread runs restarts it.
-- The two limits: a thread more than 2^19 ahead of NOW waits. One more than 2^20 behind raises LOST, with the
-  exceptions in docs/isa.md.
+- The two limits: a thread more than 2^19 ahead of NOW waits. For threads that fall behind, build
+  docs/isa.md, "Falling behind", exactly: two sticky conditions, and LOST only from instructions that need the log.
 - The trace port and stall_req, inside `ifdef HS_TRACE. They must not change the design when it is off.
 
 Keep the four threads' registers as arrays indexed by thread number, so that a parameter NT = 2 builds the smaller
@@ -303,8 +303,8 @@ Add the IO group to src/hs_core.v and connect the FIFOs: per thread one input FI
   It waits while the target is full. The host and a thread, or two threads, can aim at the same FIFO in one clock.
   Pick a fixed order, make the loser wait, and never drop a byte. The host link cannot wait, so think about which
   side must win, and write the reason down.
-- While pull or push waits, T follows NOW at a distance of 2^20 once it is that far behind. No other instruction
-  moves T that way.
+- While pull or push waits, T does not move. The thread becomes "too old" after 2^20 clocks, and a later sync repairs
+  it (docs/isa.md, "Falling behind").
 - ld and st use the program memory's only port. The thread uses its own next fetch turn, so it loses one turn and
   the other threads lose none. st writes all 32 bits, upper half 0. A program can change its own code this way. That
   is allowed.
