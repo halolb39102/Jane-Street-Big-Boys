@@ -27,3 +27,4 @@ Columns: date, task, tool, what it did, what it got wrong, how we checked.
 
 | Date | Task | Tool | What it did | What it got wrong | How we checked |
 |---|---|---|---|---|---|
+| Dec 27 | Z1, path to a layout | Claude Opus 5.6 | Added fast model and lint jobs, wrote docs/layout.md for the green run of 38b1640 | Our prompts, also AI-written, name LibreLane 3.1.0.dev8, but the action installs 3.1.0. Cells, area and slack are still missing: the logs need a GitHub login | Ran the commands of both jobs here: 37 tests pass, lint clean, and both fail on a planted error. The new workflow has not run on GitHub yet |

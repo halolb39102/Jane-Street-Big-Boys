@@ -1,0 +1,40 @@
+name: checks
+# Fast checks on every push. They do not wait for the gds workflow, and gds does not wait for them.
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  model:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install pytest
+        run: pip install pytest==8.4.2
+
+      - name: Model, assembler and program tests
+        run: python3 -m pytest tools -q
+
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Install Verilator
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends verilator
+
+      - name: Lint
+        run: |
+          verilator --version   # warnings differ between versions
+          verilator --lint-only -Wall src/*.v
