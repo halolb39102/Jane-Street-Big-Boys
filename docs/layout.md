@@ -27,23 +27,81 @@ MEASURED, from GitHub's start and end time of each job in that run.
 
 | Tool | Version | Label |
 |---|---|---|
-| LibreLane | 3.1.0 | SOURCED: default in [the action at `ttihp27a`](https://github.com/TinyTapeout/tt-gds-action/blob/ttihp27a/action.yml), which we do not override. Confirm in the log |
-| PDK | `e73adb4045731ddec21634146d536380057f6a26` | SOURCED: [LibreLane 3.1.0](https://github.com/librelane/librelane/blob/3.1.0/librelane/pdk_hashes.yaml) and [precheck](https://github.com/TinyTapeout/tt-gds-action/blob/ttihp27a/precheck/action.yml) name the same one. Confirm in the log |
+| LibreLane | 3.1.0 | MEASURED: `pdk.json` |
+| PDK | `e73adb4045731ddec21634146d536380057f6a26` | MEASURED: `pdk.json` |
 | Icarus Verilog, gate level | 13.0 | SOURCED: [gl_test action](https://github.com/TinyTapeout/tt-gds-action/blob/ttihp27a/gl_test/action.yml) |
-| Yosys, OpenROAD, Magic, KLayout, Netgen | MISSING | in `GDS_logs` |
+| Yosys | 0.72 | MEASURED: `06-yosys-synthesis` |
+| OpenROAD | 26.4.post5, LibreLane's build | MEASURED: header of the final SPEF |
+| Magic | 8.3.706 | MEASURED: `63-magic-drc` |
+| Netgen | 1.5.336 | MEASURED: `67-netgen-lvs` |
+| KLayout | MISSING | the logs do not print it |
 
 Our prompts name LibreLane 3.1.0.dev8. The `ttihp27a` tag moved to 3.1.0 on [Dec 23](https://github.com/TinyTapeout/tt-gds-action/commit/cb8b42247b1281559588339aa31dc0229e10a273). A tag can move again, so write the version down for every run.
 
 ### Size and timing
 
-These need the artifact [GDS_logs](https://github.com/halolb39102/Jane-Street-Big-Boys/actions/runs/52061436270/artifacts/17956583053), which GitHub only gives to people who are signed in.
+MEASURED, from `final/metrics.json` in that run's [GDS_logs](https://github.com/halolb39102/Jane-Street-Big-Boys/actions/runs/52061436270/artifacts/17956583053). GitHub only gives it to people who are signed in.
 
 | | Value |
 |---|---|
-| Cells | MISSING |
-| Use of the area | MISSING |
-| Worst setup slack at each corner | MISSING |
-| Worst hold slack at each corner | MISSING |
+| Cells, without fill | 188, of which 20 are flip-flops and 34 are buffers added for hold |
+| Cell area | 2,988 um² |
+| Use of the core area | 10.3 % of 28,942 um² |
+| Routing DRC, Magic DRC, LVS errors | 0, 0, 0 |
+
+| Corner | Worst setup slack | Worst hold slack |
+|---|---|---|
+| slow, 1.08 V, 125 C | 15.01 ns | 0.60 ns |
+| typical, 1.20 V, 25 C | 15.28 ns | 0.28 ns |
+| fast, 1.32 V, -40 C | 15.43 ns | 0.11 ns |
+
+## Phase 1: trial of the two memories (branch `zihong/sram-trial`, never merged)
+
+8x4 tile, 16.67 ns, LOG `1024x32` and PROG `512x32` at x = 1295.96. Run 2 answers all six checks. Run 1 failed.
+
+### Run 1: [gds 52148803118](https://github.com/halolb39102/Jane-Street-Big-Boys/actions/runs/52148803118), Dec 27, 2026, commit `4b8b232`, failed
+
+MEASURED, from that run's `GDS_logs`. LibreLane 3.1.0.
+
+| Check | Result | Where |
+|---|---|---|
+| 1. Stripes on both memories | 18 VPWR and 18 VGND on each | `22-project-extendpowerstripes` |
+| 2. LVS | not reached | |
+| 3. IR drop report | failed on VPWR: 32 x PSM-0043, then PSM-0069. VGND not checked | `58-openroad-irdropreport` |
+| 4. Precheck | skipped by GitHub | |
+| 5. Gate-level read-back | skipped by GitHub | |
+| 6. Timing | met at all three corners, see below | `57-openroad-stapostpnr` |
+
+| Corner | Setup slack | Hold slack | LOG clock to output, max | PROG clock to output, max |
+|---|---|---|---|---|
+| slow, 1.08 V, 125 C | 8.44 ns | 0.60 ns | 7.68 ns | 6.76 ns |
+| typical, 1.20 V, 25 C | 11.65 ns | 0.28 ns | 4.59 ns | 4.03 ns |
+| fast, 1.32 V, -40 C | 12.12 ns | 0.11 ns | 2.82 ns | 2.48 ns |
+
+Routing DRC errors: 0. Antenna violations: 0.
+
+**Why it failed.** In each power column, the pin `VDD!` ends and `VDDARRAY!` starts 6.64 um further up. The LEF marks the gap as blocked Metal4. Our VPWR stripes feed both pins and cross it, and the OpenROAD in LibreLane 3.1.0 calls that a short. The PDK's GDS has no Metal4 in the gap in any of the 32 columns of either memory (MEASURED on PDK `e73adb4`). Others report the same on the unmodified example: [issue 1](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example/issues/1), [issue 4](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example/issues/4). We saw no answer from the maintainers.
+
+**What we changed.** `Project.SramIRDropReport` in `librelane_plugin_sram_pdn.py` replaces the stock IR drop step. It runs the stock analysis on a private copy of the layout whose memory LEFs have those gaps opened. It fails if the GDS has metal in a gap, or if the two pins are on different nets. Routing, LVS, precheck and the final files still use the PDK's own LEF and GDS. Run 2 is its first use.
+
+### Run 2: [gds 52152180617](https://github.com/halolb39102/Jane-Street-Big-Boys/actions/runs/52152180617), Dec 27, 2026, commit `c3be0b0`, passed
+
+MEASURED, from that run's `GDS_logs` and `precheck_reports`, unless the row says otherwise. LibreLane 3.1.0. Jobs: `gds` 1162 s, `precheck` 347 s, `gl_test` 111 s, `viewer` 19 s.
+
+| Check | Result | Where |
+|---|---|---|
+| 1. Stripes on both memories | 18 VPWR and 18 VGND on each | `22-project-extendpowerstripes` |
+| 2. LVS | "Circuits match uniquely", 0 errors. Both memories compared as black boxes, with `VDD!` and `VDDARRAY!` on VPWR and `VSS!` on VGND | `66-netgen-lvs` |
+| 3. IR drop report | all shapes on VPWR and VGND are connected, no shorts. Worst drop 0.09 mV on each | `58-project-sramirdropreport` |
+| 4. Precheck | all 10 checks pass, KLayout DRC has 0 items | `results.md`, `drc_sg13cmos5l.xml` |
+| 5. Gate-level read-back | GitHub's `gl_test` passed. The same netlist passes 4 of 4 on Zihong's Mac, Icarus 13.0, seed 12345 | `final/nl` |
+| 6. Timing | same as run 1, met at all three corners | `57-openroad-stapostpnr` |
+
+What these results do not say:
+- **IR drop** is for the corrected outline, the typical corner and the tool's estimate of 1.8 mW. It is not a figure for the real chip under load.
+- **Magic** reports 88 illegal overlaps, 44 per memory. All are in the known gap, on the memories' own supply columns, and none are elsewhere. Magic's DRC is switched off, as in the example, so there is no list of Magic DRC errors.
+- **LVS** does not look inside the memories. **Gate level** runs without delays.
+- **Timing** is for this test chip, which has almost no logic between the memories and the registers.
 
 ## Running LibreLane on your own computer
 
