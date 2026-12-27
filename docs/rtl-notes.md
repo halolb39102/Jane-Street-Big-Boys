@@ -249,6 +249,19 @@ From a pad caught at edge `t` to the earliest pad change it can cause, with `wai
 
 I would build none of these now. The first is worth another look in Y10, since it also saves area.
 
+## 7. Built so far
+
+Run everything with `make -C sim_rtl -j4`. `sim_rtl/mutate.sh` plants one bug in a copy of the sources and expects the bench to fail.
+
+### Y2: FIFO, action queue, pads, memories
+
+What other blocks must know. The document does not say these things, so tell me if one is unwelcome:
+- `late` of `hs_actq` is a register. It is high in the clock period in which `val` and `oe` first show the late action.
+- **The core must not push the time of a thread that is too old.** The queue compares signed 22-bit times. T = NOW - 3,000,000 looks like NOW + 1,194,304, so the action would wait 20 ms and raise nothing. isa.md wants LATE and at once. For such a thread the core pushes `now` as the time. That is always late, because the earliest time that is still possible is the push edge + 2.
+- A released pad keeps its old value and the value is 0 after reset, so an open-drain pad never has value 1 (unless another thread drove it high before). Tests should look at `uio_out` only where `uio_oe` is 1.
+- `hs_pads` ports are not in interfaces.md: `val[15:0]`, `oe[15:0]` with thread 0 in the low four bits, `map[63:0]`, `pad_out[9:0]`, `pad_oe[9:0]`.
+- Until Y9 puts all blocks under the top, `verilator --lint-only -Wall src/*.v` stops with MULTITOP, because each block is a top of its own. `make -C sim_rtl lint` adds `-Wno-MULTITOP`. Zihong's lint job needs the same until merge 3.
+
 ## Not checked
 
 - Nothing was simulated or synthesized. The latency table needs the measurement in Y6, and the flip-flop counts need Y10.
