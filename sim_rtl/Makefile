@@ -1,4 +1,4 @@
-# Self-checking test benches for the blocks in src/. Needs Icarus Verilog 13 and Verilator in PATH, and IHP's SRAM model.
+# Self-checking test benches for the blocks in src/. Needs Icarus Verilog 13, Verilator and Yosys in PATH, and IHP's SRAM model.
 #   make -C sim_rtl             every test bench, then lint. Stops at the first FAIL
 #   make -C sim_rtl -j4         the same, several at a time
 #   make -C sim_rtl fifo        one of them
@@ -27,11 +27,13 @@ C2PARTS := core2.0 core2.1 core2.2 core2.3 core2.4
 # host: 0 registers, 1 memories and FIFOs, 2 CS high after every bit, 3 to 9 one SCK rate each, 10 the fastest SCK
 HPARTS  := host.0 host.1 host.2 host.3 host.4 host.5 host.6 host.7 host.8 host.9 host.10
 H2PARTS := host2.0 host2.1 host2.2 host2.3
-PARTS   := $(LOGPARTS) $(WPARTS) $(CPARTS) $(C2PARTS) $(HPARTS) $(H2PARTS)
+# top: the whole chip through its pins. The parts are listed in tb_top.v
+TPARTS  := top.0 top.1 top.2 top.3 top.4 top.5 top.6
+PARTS   := $(LOGPARTS) $(WPARTS) $(CPARTS) $(C2PARTS) $(HPARTS) $(H2PARTS) $(TPARTS)
 # Verilator cannot build in a folder whose path has a space, so its files go to the system's folder for temporary files.
 VW      := $(or $(TMPDIR),/tmp)/hs_sim_$(shell echo "$(CURDIR)/$(B)" | cksum | cut -d' ' -f1)
 
-all: $(BLOCKS) $(PARTS) v2005 lint
+all: $(BLOCKS) $(PARTS) v2005 lint struct
 	@echo "ALL PASS"
 
 fifo: SRCS := $(S)/hs_fifo.v
@@ -92,7 +94,13 @@ $(HPARTS) $(H2PARTS):
 	@$(VW)/$(basename $@)/tb_host +part=$(subst .,,$(suffix $@)) +dir=$(B)/core +verilator+seed+1$(subst .,,$(suffix $@)) \
 	  > $(B)/$@.log; cat $(B)/$@.log
 	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
-$(LOGPARTS):
+top: $(TPARTS)
+TSRC    := $(S)/tt_um_halolb39102_hindsight.v $(S)/hs_host.v $(filter-out tb_core.sv %/hs_sram_bb.v,$(CSRC))
+$(B)/top.vvp: SRCS := $(TSRC) $(RAMSRC)
+$(B)/top/uart.txt: gen_top.py ../tools/hindsight/isa.py $(wildcard ../programs/*.hs)
+	@python3 -B gen_top.py $(B)/top
+$(TPARTS): $(B)/top.vvp $(B)/top/uart.txt
+$(LOGPARTS) $(TPARTS):
 	@vvp -n $(B)/$(basename $@).vvp +part=$(subst .,,$(suffix $@)) > $(B)/$@.log; cat $(B)/$@.log
 	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
 
@@ -100,12 +108,17 @@ $(LOGPARTS):
 v2005:
 	@iverilog -g2005 -Wall -t null $(S)/*.v && echo "PASS verilog-2005"
 
-# Until the top uses every block, the blocks are tops of their own.
 lint:
-	@verilator --lint-only -Wall -Wno-MULTITOP $(S)/*.v && echo "PASS lint"
-	@verilator --lint-only -Wall -Wno-MULTITOP +define+HS_TRACE $(S)/*.v && echo "PASS lint with HS_TRACE"
-	@verilator --lint-only -Wall -GNT=2 --top-module hs_core $(S)/hs_core.v $(S)/hs_walker.v $(S)/hs_actq.v $(S)/hs_fifo.v && verilator --lint-only -Wall -GNT=2 --top-module hs_host $(S)/hs_host.v && echo "PASS lint of two threads"
+	@verilator --lint-only -Wall $(S)/*.v && echo "PASS lint"
+	@verilator --lint-only -Wall +define+HS_TRACE $(S)/*.v && echo "PASS lint with HS_TRACE"
+	@verilator --lint-only -Wall -GNT=2 $(S)/*.v && echo "PASS lint of two threads"
+
+# The whole chip in Yosys: no latch of any kind, no combinational loop, no net without a driver, before and after synthesis.
+struct:
+	@mkdir -p $(B)
+	@yosys -p 'read_verilog $(wildcard $(S)/*.v); hierarchy -check -top tt_um_halolb39102_hindsight; proc; select -assert-none t:*latch*; check -assert; synth -flatten; select -assert-none t:*latch* t:*DLATCH*; check -assert' \
+	  > $(B)/struct.log 2>&1 && echo "PASS struct: no latches, loops or undriven nets" || { grep "ERROR\|Latch" $(B)/struct.log; exit 1; }
 
 clean:
 	rm -rf $(B) $(VW)
-.PHONY: all lint v2005 clean log walker core host $(BLOCKS) $(PARTS)
+.PHONY: all lint v2005 struct clean log walker core host top $(BLOCKS) $(PARTS)

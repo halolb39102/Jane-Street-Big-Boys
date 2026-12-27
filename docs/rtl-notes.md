@@ -260,7 +260,7 @@ What other blocks must know. The document does not say these things, so tell me 
 - **The core must not push the time of a thread that is too old.** The queue compares signed 22-bit times. T = NOW - 3,000,000 looks like NOW + 1,194,304, so the action would wait 20 ms and raise nothing. isa.md wants LATE and at once. For such a thread the core pushes `now` as the time. That is always late, because the earliest time that is still possible is the push edge + 2.
 - A released pad keeps its old value and the value is 0 after reset, so an open-drain pad never has value 1 (unless another thread drove it high before). Tests should look at `uio_out` only where `uio_oe` is 1.
 - `hs_pads` ports are not in interfaces.md: `val[15:0]`, `oe[15:0]` with thread 0 in the low four bits, `map[63:0]`, `pad_out[9:0]`, `pad_oe[9:0]`.
-- Until Y9 puts all blocks under the top, `verilator --lint-only -Wall src/*.v` stops with MULTITOP, because each block is a top of its own. `make -C sim_rtl lint` adds `-Wno-MULTITOP`. Zihong's lint job needs the same until merge 3.
+- Since Y9 all blocks are under the top, and `verilator --lint-only -Wall src/*.v` is clean without `-Wno-MULTITOP`.
 
 ### Y3: the log
 
@@ -400,6 +400,31 @@ LOST was always raised when the walker could not keep up, and no wrong event was
 
 **Tests.** Every register, CS high after every bit from 0 to 112, 512 and 1,024 words in one burst, faults in the clock of a clear, all with the real core next to it. 18 of 18 planted bugs are caught. Three were missed at first: they need a memory that answers later than the 7 clocks the core takes at most (MEASURED), so the bench now also delays the answer by up to 40.
 
+### Y9: the top level
+
+**The time rules hold at the pins (MEASURED**, `sim_rtl/tb_top.v` part 0). No register or gate lies between the pins and the first flip-flop of `hs_log`, nor between `hs_pads` and the pins, so no stamp had to be corrected.
+- In: a pad change that is caught on edge t is in the log with time t. All 15 entries of the test were compared with the pins.
+- Out: an action at T changes the pad on edge T.
+- So a pad that the chip drives on edge T is seen by its own log at T + 1.
+
+**What runs through the pins only**, with IHP's memory model: `uart_tx` and `uart_rx` at 115,200 baud, `spi_ctrl` at 7.5 and 1 MHz, `i2c_ctrl` with `i2c_target` on two threads, both also with `FULL=1` (write, repeated start, read, NACK), a UART from P8 to P9, and eight resets in the middle of traffic. No output was X from the first reset on.
+
+**UART and SPI together, compared with each one alone:** all 68 UART edges are the same. So are SCK, MOSI and the falling edge of CS. **CS rises up to 24 clocks later in 2 of 12 frames.** That edge follows a `sync` in `spi_ctrl.hs`, so it depends on how soon the thread has read MISO back from the log. architecture.md excludes the results of `sync` from the promise.
+
+**For Kaan, two programs that are too tight:**
+- `i2c_target.hs` with `FULL=0` drives ACK 24 clocks after SCL fell. After a data byte, four more instructions come first. MEASURED: the action was queued 21 to 23 clocks after the fall, and 22 is the last moment that is in time. So LATE comes up now and then, one clock late. The bytes are right. With `adv=32` there was no LATE in six transfers.
+- `i2c_ctrl.hs` with `FULL=0` does not `sync` after a pull. MEASURED: with a host that polls STATUS before every byte, the address came too late after the count, the drives were LATE, and the program reported lost arbitration (irq 2). `send()` in `host/hindsight.py` polls like that. Sending the first four bytes in one transfer works. `FULL=1` does not have this problem.
+
+**For Zihong:**
+- `info.yaml` and `PROJECT_SOURCES` in `test/Makefile` need all files of `src/`. For simulation leave out `hs_sram_bb.v` and take IHP's models, or define `SIM_NO_SRAM`.
+- `test/test.py` still tests the UART of phase 0, which is gone. `clock_hz` still says 50 MHz, and the tile count is still 1x1.
+- With `HS_TRACE` the trace port ends in wires of the top with the same names. `stall_req` is a wire there, tied to 0: force it.
+- hs_host fetches one word ahead. A read that ends at the last written word of a memory leaves the first bit of the next word on MISO, which is X in simulation if it was never written.
+
+**A latch in Y8's `hs_host` is fixed.** It was the counter of a loop inside an `if`, and nothing used it. The size check of Y8 looked for only one of three latch types and missed it. `make -C sim_rtl struct` now checks the whole chip for latches of any type, loops and nets without a driver.
+
+**For Y11:** in replay mode the log stops, but the pads are not released yet, and the replay registers go nowhere.
+
 ### Size so far
 
 MEASURED with Yosys 0.72+141, typical library for area, each block alone, before layout. No latches, `check -assert` clean.
@@ -412,12 +437,13 @@ MEASURED with Yosys 0.72+141, typical library for area, each block alone, before
 | `hs_host` | 1,722 | 381 | 0.0333 | 1 | 0.033 |
 | `hs_pads` | 612 | 20 | 0.0065 | 1 | 0.007 |
 | `hs_core` after Y8, with its 4 walkers, 4 queues and 8 byte FIFOs | 18,848 | 2,842 | 0.3040 | 1 | 0.304 |
-| Sum: core, log, host, pads | | 3,655 | | | **0.378** |
+| Sum: core, log, host, pads | | 3,655 | | | 0.378 |
+| **The whole chip**, synthesized flat, without the two memories | 23,520 | 3,650 | | | **0.377** |
 
 `hs_core` with two threads: 11,308 cells, 1,590 flip-flops, 0.179 mm², and `hs_host` 0.025 mm². Thread state for the host costs 0.007 mm² in the core. With four threads it was 0.171 mm² after Y5, without STEP, WAIT and the queues, and 0.265 mm² after Y6.
 The rows of the walker and the queue were measured in Y4 and are inside the core's number.
 
-The sketch had 0.266 mm² for all logic. **All blocks together are 42% above that.** Only the top (Y9) and replay (Y11) are missing. The limit is 0.45, and Y10 asks for an explanation above 0.35. Timing was not measured.
+The sketch had 0.266 mm² for all logic. **All blocks together are 42% above that.** Only replay (Y11) is missing. The limit is 0.45, and Y10 asks for an explanation above 0.35. Timing was not measured.
 
 ## Not checked
 

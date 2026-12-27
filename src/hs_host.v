@@ -99,7 +99,7 @@ module hs_host #(
 );
   localparam [2:0] SP_REG = 3'd0, SP_PM = 3'd1, SP_LM = 3'd2, SP_FIFO = 3'd3, SP_ST = 3'd4;
   localparam [1:0] CMD = 2'd0, DUMMY = 2'd1, DATA = 2'd2;
-  integer k;
+  integer k, m, n;                      // loops: registers, FIFOs, the read multiplexer
 
   // ================================================================== pins
   reg sck1, sck2, sck3, mosi1, mosi2, cs1, cs2, ext1, ext2, ext3;
@@ -155,13 +155,13 @@ module hs_host #(
   always @* begin
     f_empty = 1'b1; f_full = 1'b0; f_dout = 8'd0;
     in_push = {NT{1'b0}}; out_pop = {NT{1'b0}};
-    for (k = 0; k < NT; k = k + 1)
-      if (fifo_ok && (addr[1:0] == k[1:0])) begin
-        f_empty    = out_empty[k];
-        f_full     = in_full[k];
-        f_dout     = out_dout[8*k +: 8];
-        in_push[k] = act_wr;                                // ignored when full
-        out_pop[k] = rise && (phase == DATA) && !wr && last && have;
+    for (m = 0; m < NT; m = m + 1)
+      if (fifo_ok && (addr[1:0] == m[1:0])) begin
+        f_empty    = out_empty[m];
+        f_full     = in_full[m];
+        f_dout     = out_dout[8*m +: 8];
+        in_push[m] = act_wr;                                // ignored when full
+        out_pop[m] = rise && (phase == DATA) && !wr && last && have;
       end
   end
   assign in_din = tx[7:0];
@@ -314,14 +314,14 @@ module hs_host #(
         4'hB:    rdata[10:0] = replay_n;
         default: ;
       endcase
-    if (reg_th)
-      for (k = 0; k < NT; k = k + 1)
-        if (addr[3:2] == k[1:0])
-          case (addr[1:0])
-            2'd0:    rdata[23:0] = {trk[4*k +: 4], od[4*k +: 4], map[16*k +: 16]};
-            2'd1:    rdata[15:0] = poly[16*k +: 16];
-            2'd2:    rdata[8:0]  = start_pc[9*k +: 9];
-            default: ;
-          endcase
+    // The loop runs always. Inside an if, its counter would keep its value, and tools would make a latch for it.
+    for (n = 0; n < NT; n = n + 1)
+      if (reg_th && (addr[3:2] == n[1:0]))
+        case (addr[1:0])
+          2'd0:    rdata[23:0] = {trk[4*n +: 4], od[4*n +: 4], map[16*n +: 16]};
+          2'd1:    rdata[15:0] = poly[16*n +: 16];
+          2'd2:    rdata[8:0]  = start_pc[9*n +: 9];
+          default: ;
+        endcase
   end
 endmodule
