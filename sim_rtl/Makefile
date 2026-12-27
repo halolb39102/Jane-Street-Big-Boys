@@ -21,8 +21,8 @@ BLOCKS  := fifo actq pads mem walk50
 LOGPARTS := log.0 log.1 log.2 log.3 log.4 log.5
 WPARTS  := walker.0 walker.1 walker.2 walker.3 walker.4 walker.5 walker.6
 # core: 0 to 3 programs, 4 illegal words, 5 start, marks and overtaking, 6 to 10 long sleeps,
-# 11 reaction time, 12 and 13 long WAITs, 14 real programs. core2 is the build with two threads.
-CPARTS  := core.0 core.1 core.2 core.3 core.4 core.5 core.6 core.7 core.8 core.9 core.10 core.11 core.12 core.13 core.14
+# 11 reaction time, 12 and 13 long WAITs, 14 real programs, 15 and 16 FIFOs and memory. core2 is the build with two threads.
+CPARTS  := core.0 core.1 core.2 core.3 core.4 core.5 core.6 core.7 core.8 core.9 core.10 core.11 core.12 core.13 core.14 core.15 core.16
 C2PARTS := core2.0 core2.1 core2.2 core2.3 core2.4
 PARTS   := $(LOGPARTS) $(WPARTS) $(CPARTS) $(C2PARTS)
 # Verilator cannot build in a folder whose path has a space, so its files go to the system's folder for temporary files.

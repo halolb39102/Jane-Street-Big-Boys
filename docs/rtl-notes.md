@@ -354,6 +354,28 @@ LOST was always raised when the walker could not keep up, and no wrong event was
 
 **Checked with a stand-in:** `push`, `pull` and `irq` are Y7. For the real programs the bench replaces these words with a nop and does their work. A `pull` never has to wait there.
 
+### Y7: IO, FIFOs and program memory
+
+**Who wins when several write one input FIFO.** The host first, because its SPI link cannot wait. Then the thread whose turn comes first. A thread that finds no room, or meets a host byte in the same clock, tries again in its next turn. T does not move.
+
+**The last place is kept for the host.** The host reads STATUS, sees room, and writes many clocks later. If a thread took the place in between, the host's byte would be lost. So a thread waits when 3 of the 4 places are taken, and only the host can fill the fourth. Cost: a 3-bit counter per FIFO.
+
+**Q25, for the team: is that allowed?** isa.md says that push "waits if full". Example: thread 0 runs `push x t1` four times and halts, and thread 1 never pulls. By the text all four finish. In the chip the fourth waits for ever. The model must do the same, or the lockstep test will differ. Without the rule the host can lose a byte that it was told there is room for.
+
+**Q26, for the team: the fixed order is not fair.** MEASURED without stalls: threads 0 and 1 push into thread 2 without a pause, and 1,307 bytes come from thread 0 and 2 from thread 1. No byte is lost, but thread 1 starves. With random stalls both get through. Programs should not let two threads push into one FIFO at full speed. A fair order would need a bit per FIFO.
+
+**Q27, for the team: a push to a thread that is not built** (`push t3` with two threads) waits for ever. The text says nothing about it.
+
+**Program memory has one port. The order is ld or st, then the host, then the fetch.**
+- `ld` and `st` use the thread's own next fetch turn. MEASURED: they cost that thread exactly one turn, and the other threads finish every instruction in the same clock as before.
+- `ld` comes back through the pipeline as `mov REG, number`, so it needs no second way into the registers. The trace shows the original word.
+- The address is (addr + index) modulo 512.
+- The host takes a turn that nobody uses. If there is none for 4 clocks, it takes one from a running thread, which fetches again 4 clocks later. That cannot change a result, only make a program without spare time LATE. MEASURED: at most 6 clocks of waiting, also next to `ld` and `st`. With one thread stopped, no running thread lost a turn. With four running, 87 accesses cost 87 turns.
+
+**For Y8.** Hold `h_req` until `h_gnt`. Read data is on `pm_dout` one clock later. `set_irq` is a pulse of one clock: the register that keeps the bits must let it win over a clear by the host, and that is not built or tested yet. The host's room bit in STATUS is `!in_full`. A start empties both FIFOs of the thread, a stop leaves them.
+
+**Tests.** 5,638 random runs with 1,060,297 instructions, 16,936 bytes, 17,303 irq and 14,820 `st` agree with the reference, also while the host reads and rewrites unused program memory. 17 of 17 planted bugs are caught. The first version of the bench missed several of them: the host always wrote at the same phase of the turns, irq was not compared, and nothing counted the words that threads write.
+
 ### Size so far
 
 MEASURED with Yosys 0.72+141, typical library for area, each block alone, before layout. No latches, `check -assert` clean.
@@ -364,13 +386,13 @@ MEASURED with Yosys 0.72+141, typical library for area, each block alone, before
 | `hs_actq` | 526 | 143 | 0.0126 | 4 | 0.050 |
 | `hs_log` | 1,783 | 412 | 0.0328 | 1 | 0.033 |
 | `hs_pads` | 612 | 20 | 0.0065 | 1 | 0.007 |
-| `hs_core` after Y6, with its 4 walkers and 4 queues | 16,395 | 2,473 | 0.2647 | 1 | 0.265 |
-| Sum: core, log, pads | | | | | **0.305** |
+| `hs_core` after Y7, with its 4 walkers, 4 queues and 8 byte FIFOs | 17,881 | 2,842 | 0.2965 | 1 | 0.297 |
+| Sum: core, log, pads | | | | | **0.336** |
 
-`hs_core` with two threads: 10,126 cells, 1,379 flip-flops, 0.157 mm². After Y5, without STEP, WAIT and the queues, it was 0.171 mm² with four threads.
+`hs_core` with two threads: 11,094 cells, 1,590 flip-flops, 0.175 mm². With four threads it was 0.171 mm² after Y5, without STEP, WAIT and the queues, and 0.265 mm² after Y6.
 The rows of the walker and the queue were measured in Y4 and are inside the core's number.
 
-The sketch had 0.266 mm² for all logic. **The core, log and pads alone are above that now.** IO, the host link and eight byte FIFOs are still to come. The limit is 0.45. Timing was not measured.
+The sketch had 0.266 mm² for all logic. **The core, log and pads alone are above that now.** The host link is still to come. The limit is 0.45. Timing was not measured.
 
 ## Not checked
 

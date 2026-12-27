@@ -5,7 +5,9 @@
 //   +part=6     threads that sleep for 1 to 5 million clocks, and a frozen log
 //   +part=11    reaction time, a WAIT next to a busy bus, turns per STEP. Prints what it measures
 //   +part=12,13 WAIT and STEP after 3 and 5 million clocks of silence, overtaken, and frozen
-//   +part=14    uart_rx, uart_autobaud and spi_ctrl from programs/, with simple devices, with and without stalls
+//   +part=14    uart_rx, uart_tx, uart_autobaud and spi_ctrl from programs/, with simple devices, with and without stalls
+//   +part=15    FIFO chains, several writers, ld and st, the host next to them
+//   +part=16    a pull that waits for 3 million clocks
 // Times and entry numbers in here never wrap. Built with Verilator. NT = 2 runs parts 0 to 4.
 `timescale 1ns/1ps
 `default_nettype none
@@ -14,7 +16,7 @@ module tb_core;
   bit clk = 0, rst_n = 0;
   bit [9:0] pads = '1;
   bit freeze = 0, stall_req = 0;
-  bit [NT-1:0] start = 0, stop = 0, lost_st = 0, in_empty = '1;
+  bit [NT-1:0] start = 0, stop = 0, lost_st = 0, in_push = 0, out_pop = 0;
   bit [9*NT-1:0] start_pc = 0;
   bit [16*NT-1:0] map = 0;
   bit [4*NT-1:0] trk = 0, od = 0;
@@ -22,6 +24,11 @@ module tb_core;
   wire [NT-1:0] set_late;
   wire [4*NT-1:0] val, oe;
   wire [9:0] pad_out, pad_oe;
+  bit [7:0] in_din = 0;
+  wire [NT-1:0] in_full, out_empty;
+  wire [8*NT-1:0] out_dout;
+  wire [3:0] set_irq;
+  bit h_req = 0, h_we = 0;  bit [8:0] h_addr = 0;  bit [31:0] h_din = 0;  wire h_gnt, pm_we;  wire [31:0] pm_din;
   bit [9:0] ext = '1;              // what the world drives. With loop = 1 a pad that the chip drives reads what it drives
   bit loop = 0;
   wire [21:0] now, horizon;
@@ -38,9 +45,10 @@ module tb_core;
   hs_log #(.NT(NT)) log (.clk, .rst_n, .pads, .watch(10'h3FF), .freeze, .now, .horizon, .logdrop, .wr_valid, .seq, .wr_data,
     .newest, .rd_req, .rd_addr, .rd_gnt, .rd_valid, .mem_en, .mem_we, .mem_addr, .mem_din);
   hs_log_mem #(.SRAM(0)) mem (.clk, .en(mem_en), .we(mem_we), .addr(mem_addr), .din(mem_din), .dout);
-  hs_prog_mem #(.SRAM(0)) prog (.clk, .en(pm_en), .we(1'b0), .addr(pm_addr), .din(32'd0), .dout(pm_dout));
+  hs_prog_mem #(.SRAM(0)) prog (.clk, .en(pm_en), .we(pm_we), .addr(pm_addr), .din(pm_din), .dout(pm_dout));
   hs_core #(.NT(NT)) core (.clk, .rst_n, .now, .horizon, .frozen(freeze), .seq, .newest, .wr_valid, .wr_data, .rd_req,
-    .rd_addr, .rd_gnt, .rd_data(dout), .pm_en, .pm_addr, .pm_dout, .start, .stop, .start_pc, .map, .trk, .od, .poly, .lost_st, .in_empty,
+    .rd_addr, .rd_gnt, .rd_data(dout), .pm_en, .pm_addr, .pm_dout, .start, .stop, .start_pc, .map, .trk, .od, .poly, .lost_st, .in_push, .in_din, .in_full, .out_pop, .out_dout,
+    .out_empty, .set_irq, .pm_we, .pm_din, .h_req, .h_we, .h_addr, .h_din, .h_gnt,
     .running, .set_lost, .set_illegal, .set_freeze, .set_late, .val, .oe, .stall_req, .tr_valid, .tr_tid, .tr_pc, .tr_ir, .tr_T, .tr_X, .tr_Y,
     .tr_OSR, .tr_ISR, .tr_CRC, .tr_CNT, .tr_PER, .tr_to, .tr_lin, .tr_mis, .tr_ev);
 
@@ -65,7 +73,11 @@ module tb_core;
   act_t   acts [4][$];             // what went into the queues
   longint pch [$];                 // every change of a pad
   bit [9:0] pads_d = '1;
-  bit [7:0] got [4][$], give [4][$]; int nirq [4];   // push, pull and irq until Y7 builds them
+  bit [7:0] got [4][$], give [4][$]; int nirq [4], irqs [4][$], wirqs [4][$];   // the host side of the FIFOs. nirq counts by the number of the irq
+  int       drain = 100;           // how eagerly the host empties the output FIFOs, in percent
+  int       hammer = 0;            // the host reads and rewrites program memory that no program uses, all the time
+  bit       used [512]; bit [31:0] img [512]; bit [31:0] shadow [512];
+  longint   n_hw, n_hr, h_since, h_max; bit h_rd, h_done; int n_tw; bit [8:0] h_rda;   // n_tw: words that threads have written
   bit     was_stalled;
   bit     blind [4]; longint n_blind, n_full;
   longint n_ahead, n_old, n_behind, n_turn;
@@ -117,14 +129,22 @@ module tb_core;
         5: core.f_mis[i[$clog2(NT)-1:0]]  = tr_ir[0];
         6: core.f_ev[i[$clog2(NT)-1:0]]   = tr_ir[3:0];
         7: {core.f_runv[i[$clog2(NT)-1:0]], core.f_run[i[$clog2(NT)-1:0]]} = tr_ir[3:0];
-        8: in_empty[i[$clog2(NT)-1:0]] = tr_ir[0];
+        8: begin in_push = 0; in_push[i[$clog2(NT)-1:0]] = 1; in_din = tr_ir[7:0]; end      // before the thread's next S1
         9: lost_st[i[$clog2(NT)-1:0]] = tr_ir[0];
-        10: got[i].push_back(tr_ir[0] ? tr_X[7:0] : tr_ir[1] ? tr_ISR[15:8] : tr_ISR[7:0]);
-        12: begin core.osr[i[$clog2(NT)-1:0]] = 16'(give[i].size() != 0 ? give[i].pop_front() : 8'd0) << (tr_ir[1] ? 0 : 8); end
-        13: nirq[i]++;
         default: ;
       endcase
     end
+    for (int k = 0; k < 4; k++) if (set_irq[k]) nirq[k]++;
+    if (set_irq != 0) begin if (!$onehot(set_irq)) fail("two irq bits"); irqs[core.s3_tid].push_back(set_irq[3] ? 3 : set_irq[2] ? 2 : set_irq[1] ? 1 : 0); end
+    // host and memory port
+    if (pm_en && pm_we && !h_gnt) n_tw++;
+    if (h_rd && pm_dout !== shadow[h_rda]) fail($sformatf("the host read %h at %0d, not %h", pm_dout, h_rda, shadow[h_rda]));
+    h_rd = 0;
+    if (h_req && h_gnt) begin
+      if (cyc - h_since > h_max) h_max = cyc - h_since;
+      if (h_we) begin shadow[h_addr] = h_din; n_hw++; end else begin h_rd = 1; h_rda = h_addr; n_hr++; end
+    end
+    h_done = h_req && h_gnt;
     for (int k = 0; k < NT; k++) begin
       if (core.done && int'(core.s3_tid) == k && core.fresh) blind[k] = 0;
       wait_new[k] = core.done && int'(core.s3_tid) == k && (core.s3_renew || core.s3_back);
@@ -143,7 +163,29 @@ module tb_core;
   // ---------------------------------------------------------------- devices for the real programs
   int     uart = 0; real ubit; longint ustart; bit [7:0] ub [$];         // sends ub[] on P0
   int     spi = 0; bit [7:0] sin, sout, sgot [$], ssend [$]; int sbits; bit sck_d, cs_d = 1;   // mode 0 target. P0 SCK, P1 MOSI, P2 MISO, P3 CS
+  bit by_hand = 0;                           // a test sets in_push itself
+  function automatic void host();
+    int k;
+    if (by_hand) return;
+    in_push = 0; out_pop = 0;
+    for (k = 0; k < NT; k++) begin
+      if (in_push == 0 && give[k].size() != 0 && !in_full[k]) begin in_push[k[$clog2(NT)-1:0]] = 1; in_din = give[k].pop_front(); end
+      if (!out_empty[k] && rnd(100) < drain) begin out_pop[k[$clog2(NT)-1:0]] = 1; got[k].push_back(out_dout[8*k +: 8]); end
+    end
+    if (h_done) h_req = 0;
+    if (hammer != 0 && !h_req && rnd(100) < hammer) begin
+      k = rnd(512);
+      if (!used[k]) begin h_req = 1; h_we = 1'(rnd(2)); h_addr = 9'(k); h_din = $urandom; h_since = cyc; end
+    end
+  endfunction
+  task automatic give_all(); for (int k = 0; k < NT; k++) give[k].push_back(8'd0); endtask
+  int     urx = 0; longint urt; bit [9:0] urb; bit [7:0] ugot [$];      // listens to a UART on P0, with ubit
   function automatic void devices();
+    if (urx == 1 && !pads_d[0]) begin urx = 2; urt = cyc; end
+    else if (urx >= 2 && real'(cyc - urt) >= ubit * (real'(urx - 2) + 0.5)) begin
+      urb[urx-2] = pads_d[0]; urx++;
+      if (urx == 12) begin ugot.push_back(urb[8:1]); if (urb[0] || !urb[9]) fail("UART framing"); urx = 1; end
+    end
     if (uart != 0) begin
       int n = cyc < ustart ? -1 : int'($floor(real'(cyc - ustart) / ubit));
       int f = n / 10, b = n % 10;
@@ -163,7 +205,7 @@ module tb_core;
   int busy = 0;                    // P4 to P7 change in so many of 8 clocks
   bit [NT-1:0] lost_d;
   task automatic tick();                     // one clock. Inputs are set while clk is low
-    devices();
+    devices(); host();
     if (wi < wt.size() && wt[wi] == cyc) begin ext = wp[wi]; wi++; end
     if (toggle > 0 && cyc % toggle == 0) begin ext[0] ^= 1; chg.push_back(cyc); end
     pads = loop ? (pad_oe & pad_out) | (~pad_oe & ext) : ext;
@@ -186,11 +228,12 @@ module tb_core;
   task automatic ticks(int n); repeat (n) tick(); endtask
 
   task automatic reset(longint t0);
-    rst_n = 0; start = 0; stop = 0; freeze = 0; in_empty = '1; lost_st = 0; toggle = 0; chg.delete(); pch.delete();
+    rst_n = 0; start = 0; stop = 0; freeze = 0; lost_st = 0; in_push = 0; out_pop = 0; h_req = 0; hammer = 0; drain = 100; urx = 0; ugot.delete(); toggle = 0; chg.delete(); pch.delete();
     uart = 0; spi = 0; busy = 0; loop = 0; ext = '1; pads_d = '1; cs_d = 1; sck_d = 0; ssend.delete(); sgot.delete(); ub.delete();
     repeat (2) begin #5 clk = 1; #5 clk = 0; end
     for (int k = 0; k < 4; k++) begin tr[k].delete(); live[k] = 0; wait_new[k] = 0; wait_ev[k] = 0; oldw[k] = 0; nlost[k] = 0; nill[k] = 0; nlate[k] = 0;
-      acts[k].delete(); got[k].delete(); give[k].delete(); nirq[k] = 0; end
+      acts[k].delete(); got[k].delete(); give[k].delete(); nirq[k] = 0; irqs[k].delete(); end
+    n_tw = 0;
     was_stalled = 0; wi = 0;
     rst_n = 1; cyc = t0; log.now = t0[21:0]; log.horizon = t0[21:0] - 22'd4;
   endtask
@@ -208,7 +251,8 @@ module tb_core;
   string dir;
   rec_t want [4][$];
   act_t wacts [4][$];
-  longint n_acts;
+  longint n_acts, n_bytes, n_irqs, n_sts;
+  bit [7:0] wsent [4][$];
   int   tpc [4];
   // a side that is not enabled says nothing
   function automatic bit [9:0] real_act(bit [9:0] a); return a & {{5{a[9]}}, {5{a[4]}}}; endfunction
@@ -217,10 +261,13 @@ module tb_core;
     int f, a, b, c, d, e, g; string kind; rec_t r; int fl; string s;
     f = $fopen(name, "r"); ok = f != 0;
     if (!ok) return;
-    for (int k = 0; k < 4; k++) begin want[k].delete(); wacts[k].delete(); end
+    for (int k = 0; k < 4; k++) begin want[k].delete(); wacts[k].delete(); wsent[k].delete(); wirqs[k].delete(); end
+    for (int k = 0; k < 512; k++) begin img[k] = 0; used[k] = (k % 128) >= 120; end
     wt.delete(); wp.delete(); label.delete();
     while ($fscanf(f, "%s", kind) == 1) case (kind)
-      "P": begin void'($fscanf(f, "%h %h", a, b)); prog.g_ff.mem[a[8:0]] = b; end
+      "P": begin void'($fscanf(f, "%h %h", a, b)); prog.g_ff.mem[a[8:0]] = b; img[a[8:0]] = b; used[a[8:0]] = 1; end
+      "B": begin void'($fscanf(f, "%h %h", a, b)); wsent[a].push_back(b[7:0]); end
+      "I": begin void'($fscanf(f, "%h %h", a, b)); wirqs[a].push_back(int'(b)); end
       "L": begin void'($fscanf(f, "%s %h", s, a)); label[s] = a; end
       "A": begin void'($fscanf(f, "%h %h %h", a, b, c)); wacts[a].push_back('{b, c[9:0]}); end
       "M": begin void'($fscanf(f, "%h %h %h %h %h %h", a, b, c, d, e, g));
@@ -243,26 +290,35 @@ module tb_core;
         fail($sformatf("thread %0d, instruction %0d differs. Got, then wanted:\n  %p\n  %p", i, n, a, b)); break; end
     end
     if (nlost[i] != 0 || nill[i] != 0) fail("LOST or ILLEGAL");
+    n_bytes += longint'(got[i].size());
+    if (got[i] != wsent[i]) fail($sformatf("thread %0d pushed %p, not %p", i, got[i], wsent[i]));
+    n_irqs += longint'(irqs[i].size());
+    if (irqs[i] != wirqs[i]) fail($sformatf("thread %0d raised irq %p, not %p", i, irqs[i], wirqs[i]));
     if (acts[i].size() != wacts[i].size()) fail($sformatf("thread %0d: %0d actions, not %0d", i, acts[i].size(), wacts[i].size()));
     foreach (acts[i][n]) if (n < wacts[i].size()) begin
       n_acts++;
       if (acts[i][n].t != wacts[i][n].t || real_act(acts[i][n].act) != real_act(wacts[i][n].act)) begin fail($sformatf("thread %0d, action %0d: %p, not %p", i, n, acts[i][n], wacts[i][n])); break; end
     end
   endfunction
-  task automatic run_case(int mask, int stalls);
+  task automatic restore(); for (int k = 0; k < 512; k++) begin prog.g_ff.mem[k] = img[k]; shadow[k] = img[k]; end endtask
+  task automatic run_case(int mask, int stalls, int hm = 0);
+    int n;
     longint t0 = S - 300;
     n_runs++;
-    reset(t0); stallp = stalls;
+    reset(t0); stallp = stalls; drain = 20; hammer = hm; restore();
     while (cyc < S) tick();
     for (int i = 0; i < NT; i++) if (mask[i]) go(i, tpc[i]);
-    until_done(400000); stallp = 0;
+    until_done(400000); stallp = 0; hammer = 0; drain = 100; ticks(10); n = 0;
+    for (int i = 0; i < NT; i++) foreach (tr[i][m]) if (tr[i][m].ir[31:26] == 6'b101_011) n++;
+    if (n != n_tw) fail($sformatf("%0d st finished, %0d words written", n, n_tw));
+    n_sts += longint'(n);
     for (int i = 0; i < NT; i++) if (mask[i]) compare(i); else if (tr[i].size() != 0) fail("a thread that was not started ran");
   endtask
 
   // One thread is started again and again, and stopped at times. The others must still give their exact traces.
   task automatic run_disturbed(int victim);
     longint t0 = S - 300; int n = 0; bit [NT-1:0] others;
-    n_runs++; reset(t0);
+    n_runs++; reset(t0); drain = 20; restore();
     while (cyc < S) tick();
     for (int i = 0; i < NT; i++) go(i, tpc[i]);
     others = '1; others[victim[$clog2(NT)-1:0]] = 0;
@@ -271,7 +327,7 @@ module tb_core;
       if (rnd(12) == 0) begin if (rnd(4) == 0) stop[victim[$clog2(NT)-1:0]] = 1; else go(victim, tpc[victim]); n_restart++; end
       tick(); n++;
     end
-    ticks(3);
+    drain = 100; ticks(10);
     for (int i = 0; i < NT; i++) if (i != victim) compare(i);
   endtask
   // one directed program on thread i
@@ -301,37 +357,41 @@ module tb_core;
       what = $sformatf("case %0d, together", c);       run_case(f, 0);
       what = $sformatf("case %0d, 25%% stalls", c);    run_case(f, 25);
       what = $sformatf("case %0d, 90%% stalls", c);    run_case(f, 90);
+      what = $sformatf("case %0d, host in program memory", c); run_case(f, 0, 60);
       if (f == (1 << NT) - 1) begin what = $sformatf("case %0d, one thread restarted", c); run_disturbed(c / 4 % NT); end
       if (errors > 10) return;
     end
   endtask
 
   task automatic illegal_words();
-    int f, w, kind, i, n1, n2, n3, n4; rec_t r; bit [15:0] mx;
+    int f, w, kind, i, n1, n2, n4, fx; bit [15:0] mx; bit [31:0] halt = 6 << 29 | 1 << 26;
     f = $fopen({dir, "/words.txt"}, "r");
     map = {NT{16'h3210}}; trk = {NT{4'h1}}; what = "words";
     reset(1000); ticks(60);
-    for (int k = 0; k < 512; k++) prog.g_ff.mem[k] = 6 << 29 | 1 << 26;   // halt, wherever a jump goes
-    prog.g_ff.mem[100] = 3 << 29 | 1 << 18 | 32'h5A5A;          // mov X, 0x5A5A. Then the word
     while ($fscanf(f, "%h %d", w, kind) == 2) begin
       i = rnd(NT); what = $sformatf("word %08x", w);
-      prog.g_ff.mem[101] = w; go(i, 100); in_empty = NT'($urandom);
+      for (int k = 0; k < 512; k++) prog.g_ff.mem[k] = 6 << 29 | 1 << 26;   // halt, wherever a jump goes, and after any st
+      prog.g_ff.mem[100] = 3 << 29 | 1 << 18 | 32'h5A5A;          // mov X, 0x5A5A. Then the word
+      prog.g_ff.mem[101] = w; go(i, 100); if (rnd(2) == 0) give[i].push_back(8'($urandom));
+      fx = nirq[0] + nirq[1] + nirq[2] + nirq[3] + got[i].size();
       ticks(12);                                                // two turns are enough for what needs no waiting
       mx = core.x[i[$clog2(NT)-1:0]];
       if (kind == 1) begin
-        n1++;
+        n1++; ticks(4);                                         // a write would come one clock after the instruction
+        if (nirq[0] + nirq[1] + nirq[2] + nirq[3] + got[i].size() != fx || core.level[(i + 1) % NT] != 0) fail("an illegal word must not send");
+        for (int k = 0; k < 512; k++) if (k != 100 && k != 101 && prog.g_ff.mem[k] != halt) fail("an illegal word must not write");
+        if (prog.g_ff.mem[101] != w) fail("an illegal word must not write");
         if (nill[i] != 1 || running[i[$clog2(NT)-1:0]] || tr[i].size() != 1 || core.pc[i[$clog2(NT)-1:0]] != 101 || mx != 16'h5A5A) fail("must be illegal");
       end else begin
         ticks(28);                                              // T is 16 ahead at the start, so a pin takes a while
         if (nill[i] != 0) fail("must be legal");
         if (kind == 0) begin n2++; if (tr[i].size() < 2 || tr[i][1].ir != w || tr[i][1].pc != 101) fail("must finish"); end
-        else if (kind == 3) n4++;
-        else begin n3++; if (tr[i].size() != 1 || !running[i[$clog2(NT)-1:0]]) fail("is not built yet, so it must wait"); end
+        else n4++;
       end
       stop[i[$clog2(NT)-1:0]] = 1; tick();
     end
     $fclose(f);
-    $display("  words: %0d illegal, %0d legal, %0d STEP and WAIT, %0d of IO, which wait until they are built", n1, n2, n4, n3);
+    $display("  words: %0d illegal, %0d legal, %0d STEP, WAIT, pull and push, which may wait", n1, n2, n4);
     if (n1 < 100 || n2 < 100) fail("too few words");
   endtask
 
@@ -397,7 +457,7 @@ module tb_core;
     // ---- marks of other threads
     directed_setup("back n", 110000);
     toggle = 100; golab(0, "m_t0"); s0 = cyc; golab(1, "m_b0"); golab(2, "m_b3"); golab(3, "count"); ticks(400);
-    in_empty = 0; ticks(200); stop[3] = 1; tick(); until_done(500); toggle = 0;
+    give_all(); ticks(200); stop[3] = 1; tick(); until_done(500); toggle = 0;
     r = find(1, "m_b0", 1); expect_ok(Tw[1] == s0 + 16 + 20 && r.T[3:0] == 8, "back 0: T of the other thread's mark");
     expect_lost(1, 0); expect_lost(2, 1);
     r = last(2); expect_ok(Tw[2] == s0 + 16 + 3, "back to a mark that was never set must leave T alone");
@@ -422,7 +482,7 @@ module tb_core;
     // ---- overtaken: 1500 entries while the threads wait
     directed_setup("overtaken", 120000);
     golab(0, "s_pin"); golab(1, "o_mark"); golab(2, "o_sync"); golab(3, "o_late"); s0 = cyc;
-    ticks(50); toggle = 1; ticks(1500); toggle = 0; ticks(20); in_empty = 0; until_done(3000);
+    ticks(50); toggle = 1; ticks(1500); toggle = 0; ticks(20); give_all(); until_done(3000);
     expect_lost(0, 1); r = find(0, "s_pin", 1);
     expect_ok(Tw[0] == chg[$] && r.T[3:0] == 0, "LOST: T becomes the time of the newest entry");
     r = find(0, "s_pin", 3); expect_ok(last(0).Y == 2, "jmp lost must see it");
@@ -438,11 +498,11 @@ module tb_core;
     // ---- asleep on a quiet bus
     directed_setup($sformatf("asleep for %0d", len), 4194304 - 500000);
     golab(0, "s_sync"); golab(1, "s_pin"); golab(2, "s_mark"); golab(3, "s_adv"); s0 = cyc;
-    ticks(len); in_empty = 0; rel = cyc; ticks(1000);
+    ticks(len); give_all(); rel = cyc; ticks(1000);
     expect_ok(running == 0, "a thread hangs after a long sleep");
     // sync gives now + 100 and no LOST. AGE after it is LOST if sync had to renew the place
     expect_lost(0, len > 1048576 ? 1 : 0);
-    r = find(0, "s_sync", 1); expect_ok(Tw[0] >= rel + 100 && Tw[0] <= rel + 116 && r.T[3:0] == 0, "sync");
+    r = find(0, "s_sync", 1); expect_ok(Tw[0] >= rel + 100 && Tw[0] <= rel + 120 && r.T[3:0] == 0, "sync");
     r = last(0); expect_ok(r.X == 65535 && r.Y == 7, "AGE after sync");
     expect_lost(1, len > 1048576 ? 1 : 0);
     r = last(1); expect_ok(r.Y == (len > 1048576 ? 2 : 0), "LOST once, and the program goes on");
@@ -454,7 +514,7 @@ module tb_core;
     // ---- asleep, then a sync, and the wire changes before the new T: AGE and GAP are known again
     directed_setup($sformatf("asleep for %0d, then edges", len), 4194304 - 300000);
     golab(0, "s_gap"); golab(1, "s_advage"); golab(2, "m_own"); golab(3, "s_gap"); trk[15:12] = 4'h8; s0 = cyc;
-    ticks(len); in_empty = 0; rel = cyc; toggle = 64; ticks(1000); toggle = 0;
+    ticks(len); give_all(); rel = cyc; toggle = 64; ticks(1000); toggle = 0;
     expect_ok(running == 0, "a thread hangs");
     expect_lost(0, 0); r = last(0); expect_ok(r.Y < 64 && r.X == 65535, "AGE after a sync and an edge");
     begin longint e = 0; foreach (chg[n]) if (chg[n] <= Tw[0]) e = chg[n]; expect_ok(longint'(r.Y) == Tw[0] - e, "AGE value"); end
@@ -470,14 +530,14 @@ module tb_core;
     directed_setup($sformatf("frozen for %0d", len), 4194304 - 700000);
     golab(0, "f_read"); golab(1, "s_sync"); golab(2, "s_adv"); golab(3, "m_own"); s0 = cyc;
     ticks(6); ext[0] = 0; ticks(40); freeze = 1; ticks(10); ext[0] = 1;
-    ticks(len); in_empty = 0; rel = cyc; ticks(400);
+    ticks(len); give_all(); rel = cyc; ticks(400);
     r = last(0); expect_lost(0, 0); expect_ok(!running[0] && r.Y == 1 && r.X == 10, "reading a frozen log: P0 fell 10 clocks before T");
-    expect_ok(running[1] && Tw[1] >= rel + 100 && Tw[1] <= rel + 116, "sync while frozen, then a pin: waits for ever");
+    expect_ok(running[1] && Tw[1] >= rel + 100 && Tw[1] <= rel + 120, "sync while frozen, then a pin: waits for ever");
     expect_lost(1, 0);
     r = last(2); expect_ok(!running[2] && r.T == {22'(s0 + 216), 4'd8}, "a thread that only computes, while frozen");
     expect_ok(nlost[3] == (len > 1048576 ? 1 : 0), "docs/isa.md makes no exception for marks while frozen");
     // started now, T is past the frozen horizon, however long the freeze has been. So is a mark that is set now
-    golab(2, "f_pin"); golab(3, "f_back"); golab(0, "s_adv"); ticks(500);
+    golab(2, "f_pin"); golab(3, "f_back"); golab(0, "s_adv"); tick(); give[0].push_back(0); ticks(500);
     expect_ok(running[2] && tr[2].size() == 0 && running[3] && tr[3].size() == 3, "reading past a frozen horizon must wait");
     expect_ok(!running[0] && nlost[0] + nlost[2] + nlost[3] == 0, "computing past a frozen horizon must not wait");
     what = "long tests";
@@ -537,7 +597,7 @@ module tb_core;
     for (int k = 0; k < 3; k++) begin
       directed_setup("turns per STEP", 400000);
       golab(0, "read"); ticks(16); if (k == 1) toggle = 16; if (k == 2) toggle = 8;
-      ticks(1000); toggle = 0; in_empty = 0; until_done(3000); expect_lost(0, 0);
+      ticks(1000); toggle = 0; give_all(); until_done(3000); expect_lost(0, 0);
       a = tr[0][tr[0].size() - 92]; b = tr[0][tr[0].size() - 12];
       $display("  STEP over old entries, %0s: %0.2f turns per STEP", k == 0 ? "no edges" : k == 1 ? "an edge every second STEP" : "an edge every STEP", real'(b.at - a.at) / 320.0);
     end
@@ -558,7 +618,7 @@ module tb_core;
     // ---- catching up: the edges are old, but still in the log. WAIT finds them. A STEP that reads is LOST, one that drives is LATE
     directed_setup($sformatf("catch up after %0d", len), 4194304 - 200000);
     golab(0, "w_catch"); golab(1, "w_step"); golab(2, "w_drive"); golab(3, "w_trk"); s0 = cyc + 16;
-    ticks(100); ext[0] = 0; e1 = cyc; ticks(len); ext[0] = 1; ticks(20); in_empty = 0; rel = cyc; ticks(2000);
+    ticks(100); ext[0] = 0; e1 = cyc; ticks(len); ext[0] = 1; ticks(20); give_all(); rel = cyc; ticks(2000);
     expect_ok(running == 0, "a thread hangs"); expect_lost(0, 0);
     expect_ok(find(0, "w_catch", 1).T == {22'(e1), 4'd0} && last(0).X == 65535 && Tw[0] == e1 + len, "WAIT must catch up");
     expect_lost(1, 1); expect_ok(Tw[1] == e1 + len && find(1, "w_step", 1).fl[5] && last(1).Y == 7, "STEP that reads: newest entry");
@@ -568,7 +628,7 @@ module tb_core;
 
     // ---- overtaken
     directed_setup("WAIT, overtaken", 500000);
-    golab(0, "w_gone"); ticks(30); busy = 8; ticks(1500); busy = 0; ticks(10); in_empty = 0; until_done(200);
+    golab(0, "w_gone"); ticks(30); busy = 8; ticks(1500); busy = 0; ticks(10); give_all(); until_done(200);
     expect_lost(0, 1); r = find(0, "w_gone", 1);
     expect_ok(Tw[0] == pch[$] && r.fl == {1'b0, r.fl[5:4], 4'd0} && last(0).X == 65535 && last(0).Y == 8, "WAIT that lost its place");
 
@@ -576,7 +636,7 @@ module tb_core;
     directed_setup($sformatf("WAIT, frozen for %0d", len), 4194304 - 100000);
     golab(0, "w_tmo"); golab(1, "w_long"); golab(3, "w_step"); ticks(50); ext[0] = 0; e1 = cyc; ticks(20); freeze = 1; ticks(len);
     expect_ok(!running[0] && Tw[0] == e1 && tr[1].size() == 2 && running[1], "an event before the freeze");
-    golab(0, "w_tmo"); golab(2, "w_long"); in_empty = 0; ticks(300000);
+    golab(0, "w_tmo"); golab(2, "w_long"); give_all(); ticks(300000);
     expect_ok(running[0] && tr[0].size() == 0 && running[2] && tr[2].size() == 0, "a WAIT that starts after the freeze");
     expect_ok(!running[3] && tr[3].size() > 3 && last(3).Y == 7 && find(3, "w_step", 1).fl[5], "a STEP that reads the frozen log");
     expect_ok(nlost[0] + nlost[1] + nlost[2] + nlost[3] == 0, "LOST while frozen");
@@ -594,7 +654,15 @@ module tb_core;
         for (int k = 0; k < 40; k++) ub.push_back(k == 0 ? 8'h00 : k == 1 ? 8'hFF : 8'($urandom));
         sent = ub; ubit = fast != 0 ? 20.0 : 60e6 / 115200.0; uart = 1; ustart = cyc + 200; go(0, 0);
         ticks(int'(ubit * 401.0) + 3000); stallp = 0;
-        expect_ok(got[0] == sent, $sformatf("bytes: %p, sent %p", got[0], sent)); expect_lost(0, 0); expect_ok(nirq[0] == 0, "framing error");
+        expect_ok(got[0] == sent, $sformatf("bytes: %p, sent %p", got[0], sent)); expect_lost(0, 0); expect_ok(nirq[1] == 0, "framing error");
+      end
+      for (int fast = 0; fast < 2; fast++) begin
+        prog_load(fast != 0 ? "uart_tx_fast" : "uart_tx_slow"); directed_setup($sformatf("uart_tx, fast %0d, stalls %0d", fast, n), 4194304 - 20000);
+        stallp = (fast != 0 && n == 60) ? 25 : n; loop = 1; ubit = fast != 0 ? 20.0 : 60e6 / 115200.0;
+        sent.delete(); for (int k = 0; k < 40; k++) sent.push_back(8'($urandom));
+        go(0, 0); ticks(200); urx = 1; give[0] = sent; ticks(int'(ubit * 401.0) + 8000); stallp = 0;
+        expect_ok(ugot == sent, $sformatf("bytes: %p, sent %p", ugot, sent)); expect_lost(0, 0); expect_ok(nlate[0] == 0, "LATE");
+        stop[0] = 1; tick();
       end
       for (int rate = 0; rate < 3; rate++) begin
         prog_load("autobaud"); directed_setup($sformatf("uart_autobaud, rate %0d, stalls %0d", rate, n), 4194304 - 5000);
@@ -608,7 +676,7 @@ module tb_core;
         prog_load(fast != 0 ? "spi_fast" : "spi_slow"); directed_setup($sformatf("spi_ctrl, fast %0d, stalls %0d", fast, n), 4194304 - 3000);
         stallp = st == 2 ? 40 : n; loop = 1; spi = 1; sent.delete(); reply.delete();
         for (int k = 0; k < 60; k++) begin b = 8'($urandom); sent.push_back(b); b = 8'($urandom); reply.push_back(b); end
-        give[0] = sent; ssend = reply; go(0, 0);
+        go(0, 0); tick(); give[0] = sent; ssend = reply;     // after the start, which empties the FIFO
         for (int k = 0; k < 60000 && got[0].size() < 40; k++) tick();
         stallp = 0; stop[0] = 1; ticks(3);
         expect_ok(got[0].size() == 40 && sgot.size() >= 40, "too few bytes");
@@ -616,7 +684,116 @@ module tb_core;
         expect_lost(0, 0); if (nlate[0] != 0) fail($sformatf("%0d LATE", nlate[0]));
       end
     end
-    $display("  uart_rx 240 bytes, uart_autobaud 144 bytes at three speeds, spi_ctrl 160 bytes each way: all right");
+    $display("  uart_rx and uart_tx 240 bytes each, uart_autobaud 144 bytes at three speeds, spi_ctrl 160 bytes each way: all right");
+  endtask
+
+  // ---------------------------------------------------------------- Y7
+  task automatic fifos();
+    bit [7:0] sent [$], b; int n, c0, c1, ch, cw, nx; longint at0 [4][$]; bit sees;
+    for (int st = 0; st < 3; st++) begin
+      // ---- 1,000 bytes through three threads. The host feeds and drains when it likes
+      directed_setup($sformatf("chain, stalls %0d", st * 30), 4194304 - 30000);
+      golab(0, "c_0"); golab(1, "c_1"); golab(2, "c_2"); tick(); stallp = st * 30; sent.delete();
+      for (n = 0; n < 200000 && got[2].size() < 1000; n++) begin
+        if (sent.size() < 1000 && give[0].size() == 0 && rnd(sent.size() % 200 < 100 ? 15 : 90) == 0) begin b = 8'($urandom); sent.push_back(b); give[0].push_back(b); end
+        if (n % 700 == 0) drain = rnd(3) == 0 ? 0 : 1 + rnd(20);
+        tick();
+      end
+      drain = 100; ticks(400); stallp = 0;
+      expect_ok(got[2] == sent && got[2].size() == 1000, $sformatf("%0d bytes arrived, or they differ", got[2].size()));
+      n_bytes += longint'(got[2].size());
+
+      // ---- two threads and the host write into the same FIFO. The host looks at STATUS, and writes 40 clocks later
+      directed_setup($sformatf("three writers, stalls %0d", st * 30), 4194304 - 30000);
+      golab(0, "c_n0"); golab(1, "c_m0"); golab(2, "c_2"); tick(); stallp = st * 30; sees = 0; cw = 0; n = 0; nx = 0; drain = 30;
+      while (n < 60000 && got[2].size() < 3000) begin
+        if (n % 1500 == 0) drain = rnd(2) == 0 ? 2 : 60;
+        if (n == nx) begin                                      // at any phase of the turns
+          nx = n + 30 + rnd(24);
+          if (sees) begin if (in_full[2]) fail("the host saw room, but the FIFO is full now"); give[2].push_back(8'h80 | 8'(cw % 128)); cw++; end
+          sees = 1'(rnd(3) != 0) && !in_full[2] && give[2].size() == 0;
+        end
+        tick(); n++;
+      end
+      stop = '1; tick(); stallp = 0; c0 = 0; c1 = 0; ch = 0;
+      foreach (got[2][k]) begin b = got[2][k];
+        if (b[7]) begin if (b[6:0] != 7'(ch)) fail("the host's bytes are not in order"); ch++; end
+        else if (b[6]) begin if (b[5:0] != 6'(c1)) fail("thread 1's bytes are not in order"); c1++; end
+        else begin if (b[5:0] != 6'(c0)) fail("thread 0's bytes are not in order"); c0++; end
+      end
+      // without stalls the turns are in lock step, and the fixed order may let thread 0 win every time. Only the order is checked then
+      expect_ok(c0 > 100 && (c1 > 100 || (st == 0 && c1 > 0)) && ch > 50 && cw - ch <= 9, $sformatf("bytes: %0d, %0d, host %0d of %0d", c0, c1, ch, cw));
+      n_bytes += longint'(got[2].size());
+      if (st == 0) $display("  three writers on one FIFO: %0d and %0d from threads, %0d from the host, all in order", c0, c1, ch);
+    end
+    // ---- a thread that pushes into its own FIFO
+    directed_setup("own FIFO", 5000); golab(3, "c_self"); ticks(4000); n = 0;
+    foreach (tr[3][k]) if (int'(tr[3][k].pc) == label["c_self"] + 3) begin n++; expect_ok(tr[3][k].Y == ((tr[3][k].X - 1) & 255), "own byte"); end
+    expect_ok(n > 100, "own FIFO"); stop = '1; tick();
+    // ---- start empties both FIFOs, stop does not
+    directed_setup("start and stop", 6000); drain = 0;
+    golab(0, "c_n0"); golab(2, "c_2"); ticks(400);
+    expect_ok(!out_empty[2] && core.level[2] == 3, "FIFOs should be full"); stop = '1; tick(); ticks(5);
+    expect_ok(!out_empty[2] && core.level[2] == 3, "a stop must leave the FIFOs");
+    by_hand = 1; in_push[2] = 1; in_din = 8'hA1; tick(); expect_ok(in_full[2] && core.level[2] == 4, "the host may use the last place");
+    in_push[2] = 1; in_din = 8'hA2; tick(); expect_ok(in_full[2] && core.level[2] == 4, "a push into a full FIFO is ignored"); by_hand = 0; in_push = 0; golab(2, "count"); ticks(2);
+    expect_ok(out_empty[2] && core.in_empty[2] && core.level[2] == 0, "a start must empty the FIFOs"); stop = '1; tick();
+
+    // ---- ld and st cost the thread one turn, and the others none. Then the host, with a free turn and without
+    for (int k = 0; k < 5; k++) begin                               // the last run: ld, st and the host together
+      directed_setup($sformatf("turns, run %0d", k), 7000);
+      for (int j = 0; j < 512; j++) begin used[j] = j < 400 || j == 500; shadow[j] = prog.g_ff.mem[j]; end
+      for (int i = 1; i < 4; i++) golab(i, "count");
+      if (k == 1 || k == 4) golab(0, "m_mem"); if (k == 3) golab(0, "count");
+      tick(); h_max = 0; n = int'(n_hw + n_hr); if (k >= 2) hammer = k == 4 ? 100 : 10; if (k == 1) prog.g_ff.mem[500] = '1; ticks(4000); hammer = 0; ticks(20); n = int'(n_hw + n_hr) - n;
+      c0 = 0;
+      for (int i = 1; i < 4; i++) begin
+        if (k == 0) foreach (tr[i][m]) at0[i].push_back(tr[i][m].at);
+        else c0 += at0[i].size() - tr[i].size();
+        if (k == 1 || k == 2) foreach (tr[i][m]) if (tr[i][m].at != at0[i][m]) begin fail($sformatf("thread %0d lost a turn", i)); break; end
+      end
+      if (k == 1) expect_ok(tr[0][40].at - tr[0][0].at == 280, $sformatf("ld, ld, st, jmp take %0d clocks, not 28", (tr[0][40].at - tr[0][0].at) / 10));
+      if (k == 2) begin expect_ok(n > 40 && h_max <= 3, "a free turn within 4 clocks"); $display("  one thread stopped: %0d host accesses, longest wait %0d clocks, no turn lost", n, h_max); end
+      if (k == 3) begin c0 += at0[1].size() - tr[0].size(); expect_ok(n > 40 && h_max <= 4 && c0 <= n + 1, "stolen turns"); $display("  all threads running: %0d host accesses, longest wait %0d clocks, %0d turns lost", n, h_max, c0); end
+      if (k == 1 || k == 4) expect_ok(prog.g_ff.mem[500] == {16'd0, prog.g_ff.mem[0][15:0]}, "st writes 16 bits and clears the rest");
+      if (k == 4) for (int j = 0; j < 512; j++) if (j != 500 && prog.g_ff.mem[j] !== shadow[j]) begin fail($sformatf("word %0d is not what the host wrote", j)); break; end
+      stop = '1; tick();
+    end
+    // ---- a start in the middle of ld and st, at every phase
+    for (int k = 0; k < 64; k++) begin
+      directed_setup($sformatf("restart during ld and st, %0d", k), 8000);
+      golab(0, "m_mem"); golab(1, "count"); ticks(60 + k); golab(0, "m_mem"); ticks(100);
+      foreach (tr[0][m]) if (int'(tr[0][m].pc) != label["m_mem"] + m % 4) begin fail("wrong order after a restart"); break; end
+      expect_ok(tr[0].size() > 10, "did not restart"); foreach (tr[1][m]) if (int'(tr[1][m].pc) != label["count"] + m % 3) begin fail("the other thread"); break; end
+      stop = '1; tick(); foreach (img[a]) if (used[a] && a < 400 && a != 500 && prog.g_ff.mem[a] != img[a] && int'(a) != label["react"] + 1) begin fail($sformatf("word %0d changed", a)); break; end
+    end
+    // ---- the same, but another program starts: nothing of the old ld or st may be left over
+    for (int k = 0; k < 64; k++) begin
+      directed_setup($sformatf("another program after ld and st, %0d", k), 8000);
+      golab(0, "m_mem"); golab(1, "count"); ticks(60 + k); golab(0, "count"); ticks(60);
+      expect_ok(tr[0].size() > 10, "did not restart");
+      foreach (tr[0][m]) if (int'(tr[0][m].pc) != label["count"] + m % 3 || tr[0][m].ir != tr[1][m].ir || tr[0][m].X != tr[1][m].X || tr[0][m].Y != tr[1][m].Y) begin fail("the new program differs"); break; end
+      stop = '1; tick();
+    end
+    // ---- a stop at every phase: st has written if and only if it is in the trace
+    for (int k = 0; k < 64; k++) begin
+      directed_setup($sformatf("stop during st, %0d", k), 9000);
+      golab(0, "m_mem"); ticks(30 + k); stop[0] = 1; tick(); ticks(8); n = 0;
+      foreach (tr[0][m]) if (tr[0][m].ir[31:26] == 6'b101_011) n++;
+      expect_ok(n > 0 && n == n_tw, $sformatf("%0d st finished, %0d words written", n, n_tw));
+    end
+    what = "fifos";
+  endtask
+
+  task automatic long_pull();
+    bit [7:0] sent [$];
+    prog_load("uart_tx_slow"); directed_setup("a pull that waits for 3 million clocks", 4194304 - 1500000);
+    loop = 1; ubit = 60e6 / 115200.0; go(0, 0);
+    for (int k = 0; k < 3; k++) begin
+      ticks(k == 2 ? 5000000 : 3000000); urx = 1; sent.push_back(8'h5A + 8'(k)); give[0].push_back(sent[k]); ticks(8000);
+      expect_ok(ugot == sent, $sformatf("bytes: %p, sent %p", ugot, sent)); expect_lost(0, 0); expect_ok(nlate[0] == 0, "LATE");
+    end
+    what = "long pull";
   endtask
 
   int part = 0; bit ok;
@@ -633,8 +810,11 @@ module tb_core;
       else if (part == 12) long_waits(3000000);
       else if (part == 13) long_waits(5000000);
       else if (part == 14) programs();
+      else if (part == 15) fifos();
+      else if (part == 16) long_pull();
     end
-    $display("core part %0d, NT = %0d: %0d clocks, %0d case runs, %0d instructions and %0d actions compared", part, NT, total, n_runs, n_ins, n_acts);
+    $display("core part %0d, NT = %0d: %0d clocks, %0d case runs, %0d instructions, %0d actions, %0d bytes, %0d irq and %0d st compared", part, NT, total, n_runs, n_ins, n_acts, n_bytes, n_irqs, n_sts);
+    if (n_hw != 0) $display("  host in program memory: %0d writes, %0d reads, longest wait %0d clocks", n_hw, n_hr, h_max);
     $display("  queue full for %0d clocks. restarts next to running threads %0d. turns checked %0d: ahead %0d, more than 2^20 behind %0d, too old %0d", n_full, n_restart, n_turn, n_ahead, n_behind, n_old);
     if (n_blind != 0) $display("  KNOWN DEVIATION, Q23: %0d turns where an event over 2^22 clocks old should count as too old, and does not", n_blind);
     if (part < 4 && n_ins == 0) fail("nothing was compared");

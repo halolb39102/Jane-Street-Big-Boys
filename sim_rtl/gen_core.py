@@ -6,7 +6,8 @@ Two layers:
      then, through the trace, the RTL.
   2. Sweeps and random programs, where Ref gives the expected trace.
 One file per case. Lines: P address word | M thread map trk start od poly | W time pins
-  E thread pc ir T X Y OSR ISR CRC CNT PER flags | A thread time act    an action that must go into the queue. time -1: late anyway
+  E thread pc ir T X Y OSR ISR CRC CNT PER flags | B thread byte    pushed to the host
+  A thread time act    an action that must go into the queue. time -1: late anyway
 """
 import importlib.util, pathlib, random, sys
 HERE = pathlib.Path(__file__).resolve().parent
@@ -15,7 +16,7 @@ isa = importlib.util.module_from_spec(spec); sys.modules["isa"] = isa; spec.load
 OUT = pathlib.Path(sys.argv[1]); OUT.mkdir(parents=True, exist_ok=True)
 S = 0x3FFF00                    # NOW in the clock of the start pulse. The 22-bit time wraps 256 clocks later
 rnd = random.Random(5)
-FIELDS = dict(ISR=1, GAP=2, TO=3, LIN=4, MIS=5, EV=6, RUN=7, EMPTY=8, LOST=9)
+FIELDS = dict(ISR=1, GAP=2, TO=3, LIN=4, MIS=5, EV=6, RUN=7, GIVE=8, LOST=9)     # GIVE: the host writes this byte into the thread's input FIFO
 
 def poke(field, value):
     """nop ignores its low bits, so they can tell the bench to set state that only STEP, WAIT and the host write."""
@@ -25,11 +26,13 @@ def poke(field, value):
 class Hang(Exception): pass
 class Ref:
     def __init__(s, words, start, mp, trk, wave, od=0, poly=0):
+        words = dict(words)     # st changes it
         s.od, s.poly, s.acts, s.drv, s.ever = od, poly, [], [1] * 4, [0] * 4
         s.w, s.pc, s.map, s.trk, s.wave = words, start, mp, trk, wave
         s.T = (S + 16) * 16     # sixteenths, never wraps here
         s.r = dict(X=0, Y=0, OSR=0, CNT=0, CRC=0, PER=0, PERF=0, GAP=65535, ISR=0)
-        s.f = dict(TO=0, LIN=0, MIS=0, EV=0, RUN=0, EMPTY=1, LOST=0)
+        s.f = dict(TO=0, LIN=0, MIS=0, EV=0, RUN=0, LOST=0)
+        s.fifo, s.sent, s.irqs = [], [], []
         s.mark, s.out = None, []
         s.place = max(t for t, _ in wave if t <= S - 4)     # newest entry when the start came
     def wires(s, pins): return [1 if (m := s.map >> 4*k & 15) > 9 else pins >> m & 1 for k in range(4)]
@@ -132,7 +135,7 @@ class Ref:
                  lambda: s.f['LIN'], lambda: s.f['MIS'],
                  lambda: s.f['RUN'] & 7 == n & 7 and (not n & 8 or s.f['RUN'] >> 3), lambda: r['CRC'] == r['Y'],
                  lambda: s.f['TO'], *[lambda k=k: s.f['EV'] >> k & 1 for k in range(4)],
-                 lambda: r['X'] < r['Y'], lambda: r['X'] == r['Y'], lambda: s.age() < n, lambda: s.f['EMPTY'],
+                 lambda: r['X'] < r['Y'], lambda: r['X'] == r['Y'], lambda: s.age() < n, lambda: not s.fifo,
                  lambda: s.f['LOST']][c]()
             if bool(t) != bool(w >> 23 & 1): nxt = w & 511
         elif g == 3:
@@ -146,6 +149,16 @@ class Ref:
             elif fn == 2: s.mark = s.T
             elif fn == 3: s.T = s.mark
             else: raise SystemExit("sync is tested in tb_core.sv")
+        elif g == 5:
+            hi, x, reg = w >> 25 & 1, w >> 24 & 1, list(isa.REG)[w >> 23 & 7]
+            at = (w & 511) + r['Y' if w >> 20 & 1 else 'X'] & 511
+            if fn == 0:
+                if not s.fifo: raise Hang
+                r['OSR'] = s.fifo.pop(0) << (0 if hi else 8)
+            elif fn == 1: s.sent.append(r['X'] & 255 if x else r['ISR'] >> 8 if hi else r['ISR'] & 255)
+            elif fn == 2: r[reg] = s.w.get(at, 0) & {'CNT': 255, 'PERF': 15}.get(reg, 65535)
+            elif fn == 3: s.w[at] = r[reg]
+            else: s.irqs.append(w & 3)
         elif g == 6:
             if fn == 1: go = False
             f, v = w >> 22 & 15, w & 65535
@@ -156,7 +169,9 @@ class Ref:
         s.pc = nxt
         s.out.append((pc, w, s.T & (1 << 26) - 1, r['X'], r['Y'], r['OSR'], r['ISR'], r['CRC'], r['CNT'],
                       r['PER'] << 4 | r['PERF'], s.f['TO'] << 6 | s.f['LIN'] << 5 | s.f['MIS'] << 4 | s.f['EV']))
-        if g == 6 and f:                    # the bench sets it after it has seen the trace of the nop
+        if g == 6 and f == 8:
+            if len(s.fifo) < 4: s.fifo.append(v & 255)
+        elif g == 6 and f:                  # the bench sets it after it has seen the trace of the nop
             (s.r if name in s.r else s.f)[name] = v
         return go
     def run(s, limit=6000):
@@ -173,14 +188,14 @@ def wave_random(n, gap, span_start=S - 40):
         t += rnd.randint(1, gap)
         q = p ^ (1 << rnd.randrange(10) if rnd.random() < .8 else rnd.randrange(1, 1024)); w.append((t, q)); p = q
     return w
-def case(texts, wave, maps=None, trks=None, limit=30000, ods=None, polys=None):
+def case(texts, wave, maps=None, trks=None, limit=30000, ods=None, polys=None, data=False):
     """texts: up to 4 programs, one per thread, 128 words each"""
     global ncase, nins
     f, refs = [], []
     image = {}
     asm = [isa.assemble_source(t + "\nhalt", org=128 * i) for i, t in enumerate(texts)]
     for i, a in enumerate(asm):
-        assert max(a.words) < 128 * (i + 1), "program too long"
+        if max(a.words) >= 128 * i + (120 if data else 128): return None         # the last 8 words are the thread's data
         image |= a.words
     for a, w in sorted(image.items()): f.append(f"P {a:x} {w:x}")
     for i, a in enumerate(asm):
@@ -193,6 +208,8 @@ def case(texts, wave, maps=None, trks=None, limit=30000, ods=None, polys=None):
         if out is None or ref.T > (S + limit) * 16: return None
         for o in out: f.append(f"E {i} " + " ".join(f"{v:x}" for v in o))
         for t, act in ref.acts: f.append(f"A {i} {t & 0xFFFFFFFF:x} {act:x}")
+        for b in ref.sent: f.append(f"B {i} {b:x}")
+        for b in ref.irqs: f.append(f"I {i} {b}")
         nins += len(out)
     for t, p in wave: f.append(f"W {t:x} {p:x}")
     (OUT / f"case{ncase}.txt").write_text("\n".join(f) + "\n"); ncase += 1
@@ -360,7 +377,7 @@ j("xlty", ["mov X,1\nmov Y,2", "mov X,0x7FFF\nmov Y,0x8000", "mov X,0\nmov Y,0xF
   ["mov X,2\nmov Y,2", "mov X,0xFFFF\nmov Y,0", "mov X,0x8000\nmov Y,0x7FFF"])
 j("xeqy", ["mov X,0x9A3C\nmov Y,0x9A3C"], ["mov X,0x9A3C\nmov Y,0x8A3C", "mov X,1\nmov Y,0"])
 j("agelt 11", [""]); j("agelt 10", [], [""]); j("agelt 0", [], [""]); j("agelt 255", [""])        # AGE is 10
-j("txempty", [poke("EMPTY", 1)], [poke("EMPTY", 0)]); j("lost", [poke("LOST", 1)], [poke("LOST", 0)])
+j("txempty", ["", poke("GIVE", 7) + "\npull"], [poke("GIVE", 7)]); j("lost", [poke("LOST", 1)], [poke("LOST", 0)])
 def check_jumps():
     assert {c.split()[0] for _, c, _ in J} == set(isa.COND) and len(isa.COND) == 25
     items = [(s, ("!" if inv else "") + c, t ^ inv) for s, c, t in J for inv in (0, 1)]
@@ -414,10 +431,16 @@ def raw_wait():                      # target 0, to be added
     if k < .7: return w | rnd.randrange(4) << 13 | rnd.randint(1, 15) << 9
     if k < .85: return w | 1 << 16 | rnd.randrange(16) << 9 | rnd.randrange(8) << 13
     return w
-def random_program(steps=False):
+def random_program(steps=False, io=-1):
     lines = ["mark", f"mov PER,{rnd.randint(1, 40)}", f"mov PERF,{rnd.randrange(16)}"]
     def one(loop):
         k = rnd.randrange(20)
+        if io >= 0 and rnd.random() < .4:
+            r, i = rnd.choice([r for r in DST if not (loop and r == "CNT")]), rnd.choice("XY")
+            return rnd.choice([[poke("GIVE", rnd.randrange(256)), rnd.choice(["pull", "pull lsb"])],
+                               [rnd.choice(["push", "push lsb", "push x", "push lsb x"])], [f"irq {rnd.randrange(4)}"],
+                               [f"and {i},7", f"{rnd.choice(['ld', 'st'])} {r},{i},{128 * io + 120}"],
+                               [f"mov {i},{rnd.randrange(65536) & ~511 | 511}", f"{rnd.choice(['ld', 'st'])} {r},{i},{128 * io + 121}"]])
         if steps and rnd.random() < .6:
             if rnd.random() < .6: return [f".word {raw_step()}"]
             return [("T", raw_wait())]
@@ -432,8 +455,8 @@ def random_program(steps=False):
         if k == 13: return ["mark"]
         if k == 14 and not loop: return ["back"]
         if k == 15:
-            f = rnd.choice(["ISR", "GAP", "TO", "LIN", "MIS", "EV", "RUN", "EMPTY", "LOST"])
-            return [poke(f, rnd.randrange({"ISR": 65536, "GAP": 65536, "EV": 16, "RUN": 16}.get(f, 2)))]
+            f = rnd.choice(["ISR", "GAP", "TO", "LIN", "MIS", "EV", "RUN", "GIVE", "LOST"])
+            return [poke(f, rnd.randrange({"ISR": 65536, "GAP": 65536, "EV": 16, "RUN": 16, "GIVE": 256}.get(f, 2)))]
         c = rnd.choice([c for c in isa.COND if not (loop and c == "decnz")] + [f"pin{rnd.randrange(4)}"] * 6 + ["agelt"] * 4)
         n = f" {rnd.randrange(256)}" if c in isa.IMM_COND else ""
         return [("J", f"jmp {'!' if rnd.random() < .5 else ''}{c}{n}")]
@@ -456,17 +479,57 @@ def random_program(steps=False):
             elif isinstance(item, tuple): lines += [f"b{u}:"] + [x.replace("NEXT", f"b{u}e") for x in item[1]] + [f"b{u}e:"]
             else: lines.append(item.replace("LOOP", f"b{u}"))
     return "\n".join(lines + [f"u{n}:"])
-def randoms(n, steps=False):
+def randoms(n, steps=False, io=False):
     done = 0
     while done < n:
         maps = [sum((rnd.randrange(10) if rnd.random() < .9 else rnd.randrange(10, 16)) << 4*k for k in range(4)) for _ in range(4)]
-        if case([random_program(steps) for _ in range(4)], wave_random(rnd.choice([20, 200, 800]), rnd.choice([1, 3, 10, 60])),
-                maps, [rnd.randrange(16) for _ in range(4)], ods=[rnd.randrange(16) for _ in range(4)], polys=[rnd.randrange(65536) for _ in range(4)]): done += 1
+        if case([random_program(steps, i if io else -1) for i in range(4)], wave_random(rnd.choice([20, 200, 800]), rnd.choice([1, 3, 10, 60])),
+                maps, [rnd.randrange(16) for _ in range(4)], ods=[rnd.randrange(16) for _ in range(4)], polys=[rnd.randrange(65536) for _ in range(4)], data=io): done += 1
 
 h, _ = check_hand(HAND, HAND_WAVE, maps=[0xF210], trks=[1])
 h2, ref = check_hand(HAND2, HAND2_WAVE, ods=[8], polys=[0x8005])
 assert ref.acts == [(t + S + 16 & (1 << 22) - 1, b << 5 | a) for t, b, a in HAND2_ACTS], [(hex(t), bin(a)) for t, a in ref.acts]
 h += h2; assert h > 100
+# IO. Addresses wrap at 512. st writes 16 bits and clears the upper half: the word at "code" becomes a nop that way
+h_io, ref = check_hand(f"""
+ jmp !txempty no
+ {poke("GIVE", 0xA5)}
+ jmp txempty no
+ {poke("GIVE", 0x3C)}
+ pull                 ;= OSR=42240       A500
+ pull lsb             ;= OSR=60          003C
+ jmp !txempty no
+ {poke("ISR", 0x1234)}
+ mov X, 0x5678
+ push                 ;                  34
+ push lsb             ;                  12
+ push x               ;                  78
+ push lsb x           ;                  78, x wins
+ mov Y, 0xBEEF
+ mov X, 7
+ st Y, X, 505         ;                  505 + 7 = 0 after the wrap: the first instruction is gone, and is not needed again
+ mov X, 0
+ ld OSR, X, 0         ;= OSR=48879
+ ld CNT, X, 0         ;= CNT=239
+ mov Y, 1
+ st PERF, Y, 510      ;= PERF=0          word 511
+ mov PER, 0x7777
+ st PER, Y, 510
+ mov X, 511
+ ld PERF, X, 0        ;= PERF=7 PER=30583
+ ld PER, X, 1         ;= PER=48879       511 + 1 = 0
+ mov X, 0
+ ld Y, X, code        ;= Y=9             the low half of mov X, 9
+ mov Y, 0
+ st Y, X, code
+ mov X, 5
+code: mov X, 9        ;= X=5             now a word of all zeros: does nothing
+ irq 2
+ halt
+no: mov OSR, 0xDEAD
+""", HAND_WAVE)
+assert ref.sent == [0x34, 0x12, 0x78, 0x78] and len(ref.irqs) == 1
+h += h_io
 # RUN stops at 7. W3 is not connected and reads 1. W0 is 0 from T = 10 on
 h += check_hand("""
  mov CNT, 9
@@ -484,11 +547,11 @@ zeros: step in=W0 chk loop=zeros
  halt
 no: mov OSR, 0xDEAD
 """, HAND_WAVE, maps=[0xF210])[0]
-check_alu_hand(); check_age(); nj = check_jumps(); na = sweep(); randoms(60); randoms(180, True)
+check_alu_hand(); check_age(); nj = check_jumps(); na = sweep(); randoms(60); randoms(180, True); randoms(100, True, True)
 (OUT / "count.txt").write_text(f"{ncase}\n")
 
 # --------------------------------------------------------------------------- 3. words for the illegal test
-# The list "Illegal words" of docs/isa.md, spelled out. 1 = illegal, 0 = legal and finishes, 2 = legal, but not built yet, 3 = legal, may have to wait
+# The list "Illegal words" of docs/isa.md, spelled out. 1 = illegal, 0 = legal and finishes, 3 = legal, may have to wait
 L = []
 def words(kind, base, free, n=3):
     for _ in range(n): L.append((base | rnd.randrange(1 << 32) & free, kind))
@@ -502,11 +565,11 @@ words(0, 4 << 29, 0x03FFFFFF)
 for r in range(16): words(1 if r > 9 else 0, 4 << 29 | 1 << 26 | r, 0x03FFFFF0)
 for fn in (2, 3, 4): words(0, 4 << 29 | fn << 26, 0x03FFFFFF)
 for fn in (5, 6, 7): words(1, 4 << 29 | fn << 26, 0x03FFFFFF); words(1, 5 << 29 | fn << 26, 0x03FFFFFF)
-words(2, 5 << 29, 0x03FFFFFF)
-for t in range(8): words(1 if t in (1, 2, 3) else 2, 5 << 29 | 1 << 26 | t << 21, 0x031FFFFF)
+words(3, 5 << 29, 0x03FFFFFF)
+for t in range(8): words(1 if t in (1, 2, 3) else 3, 5 << 29 | 1 << 26 | t << 21, 0x031FFFFF)
 for fn in (2, 3):
-    for r in range(8): words(1 if r == 7 else 2, 5 << 29 | fn << 26 | r << 23, 0x007FFFFF)
-words(2, 5 << 29 | 4 << 26, 0x03FFFFFF); words(3, 0, 0x1FFFFFFF, 40)
+    for r in range(8): words(1 if r == 7 else 0, 5 << 29 | fn << 26 | r << 23, 0x007FFFFF)
+words(0, 5 << 29 | 4 << 26, 0x03FFFFFF); words(3, 0, 0x1FFFFFFF, 40)
 for fn in range(8): words(1 if fn > 2 else 0, 6 << 29 | fn << 26, 0x003FFFFF)      # bits 25:22 are for the bench's pokes
 words(1, 7 << 29, 0x1FFFFFFF, 20)
 (OUT / "words.txt").write_text("".join(f"{w:x} {k}\n" for w, k in L))
@@ -669,22 +732,52 @@ read: jmp txempty read
 read1: step adv=8 in=W0 loop=read1
  halt
 """
+D += """
+; FIFOs and memory
+c_0: pull lsb
+ mov X, OSR
+ push x t1
+ jmp c_0
+c_1: pull lsb
+ mov X, OSR
+ push x t2
+ jmp c_1
+c_2: pull
+ step in=W0          ; ISR moves, so the byte must come from OSR through X
+ mov X, OSR
+ shr X, 8
+ push x
+ jmp c_2
+c_n0: mov X, 0       ; 0 to 63, again and again
+c_n1: push x t2
+ add X, 1
+ and X, 63
+ jmp c_n1
+c_m0: mov X, 64
+c_m1: push x t2
+ add X, 1
+ and X, 63
+ or X, 64
+ jmp c_m1
+c_self: push x t3
+ add X, 1
+ pull lsb
+ mov Y, OSR
+ jmp c_self
+m_mem: ld Y, X, 0
+ ld OSR, X, 0
+ st Y, X, 500
+ jmp m_mem
+"""
 a = isa.assemble_source(D)
 (OUT / "directed.txt").write_text("".join(f"P {k:x} {w:x}\n" for k, w in sorted(a.words.items())) +
                                   "".join(f"L {n} {k:x}\n" for n, k in a.labels.items()))
 
 # --------------------------------------------------------------------------- 5. real programs
-# IO is not built yet (Y7), so its words become a nop that tells the bench what to do: 10 push, 12 pull, 13 irq
 def real(name, out, **defs):
     a = isa.assemble_source((HERE.parent / "programs" / f"{name}.hs").read_text(), defs=defs)
-    words = {}
-    for k, w in a.words.items():
-        if w >> 29 == 5:
-            fn = w >> 26 & 7
-            assert fn in (0, 1, 4)
-            w = 6 << 29 | {0: 12, 1: 10, 4: 13}[fn] << 22 | (w & 3 if fn == 4 else w >> 24 & 3)
-        words[k] = w
-    (OUT / f"{out}.txt").write_text("".join(f"P {k:x} {w:x}\n" for k, w in sorted(words.items())))
+    (OUT / f"{out}.txt").write_text("".join(f"P {k:x} {w:x}\n" for k, w in sorted(a.words.items())))
+real("uart_tx", "uart_tx_slow"); real("uart_tx", "uart_tx_fast", P=20, F=0)
 real("uart_rx", "uart_rx_slow"); real("uart_rx", "uart_rx_fast", P=20, F=0)
 real("spi_ctrl", "spi_fast"); real("spi_ctrl", "spi_slow", H=30)
 real("uart_autobaud", "autobaud")

@@ -24,7 +24,15 @@
  * WAIT looks at the entry after the one the walker stands on. The first turn that finds the walker at T starts a hunt: from
  * then on the walker skips entries by itself. This moves only the search position. The thread's T stays until the end.
  *
- * Not built yet: IO (Y7). These words wait for ever.
+ * ld and st: S3 hands the access to the m_* registers. They are valid one clock later, which is this thread's next S0, and
+ * take the memory port instead of a fetch. So the thread loses one turn and no other thread loses anything. st finishes in
+ * its first turn. ld does not: its data comes back in S1, where a mov takes the place of the instruction word. If that mov
+ * is dropped, the ld is simply fetched again.
+ *
+ * FIFOs: each thread has one in (from the host or from push tN) and one out (to the host). Only one thread is in S3, so two
+ * threads never push in the same clock. The host can, and it wins: its link cannot wait, a thread can. For the same reason
+ * threads leave the last place of an input FIFO free. The host sees room in STATUS, and writes many clocks later. If threads
+ * could take the last place in between, that byte would be lost.
  * NT = 2 builds two threads. The turns of threads 2 and 3 then stay empty, so a thread is as fast as with NT = 4.
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -51,8 +59,17 @@ module hs_core #(
 
     // hs_prog_mem. When pm_en is 0 the port is free
     output wire             pm_en,
+    output wire             pm_we,
     output wire [8:0]       pm_addr,
+    output wire [31:0]      pm_din,
     input  wire [31:0]      pm_dout,
+
+    // The host's way to the same memory. Hold h_req until h_gnt. What was read is on pm_dout in the next clock
+    input  wire             h_req,
+    input  wire             h_we,
+    input  wire [8:0]       h_addr,
+    input  wire [31:0]      h_din,
+    output wire             h_gnt,
 
     // host
     input  wire [NT-1:0]    start,      // one clock. Wins over stop
@@ -63,7 +80,13 @@ module hs_core #(
     input  wire [4*NT-1:0]  od,         // open drain: driving 1 releases
     input  wire [16*NT-1:0] poly,
     input  wire [NT-1:0]    lost_st,    // LOST bits of STATUS, for jmp lost
-    input  wire [NT-1:0]    in_empty,   // no byte from the host, for jmp txempty
+    input  wire [NT-1:0]    in_push,    // a byte for this thread. Ignored when in_full
+    input  wire [7:0]       in_din,
+    output wire [NT-1:0]    in_full,
+    input  wire [NT-1:0]    out_pop,    // ignored when out_empty
+    output wire [8*NT-1:0]  out_dout,   // valid when not out_empty
+    output wire [NT-1:0]    out_empty,
+    output wire [3:0]       set_irq,    // one clock each. Whoever keeps the bits lets this win over a clear
     output reg  [NT-1:0]    running,
     output reg  [NT-1:0]    set_lost,   // one clock each, straight from S3
     output reg  [NT-1:0]    set_illegal,
@@ -131,9 +154,28 @@ module hs_core #(
   // ================================================================== S0: fetch
   wire          s0_here = (NT == 4) || !now[1];
   wire [TW-1:0] s0_tid  = now[TW-1:0];
-  wire          s0_v    = s0_here && running[s0_tid];
-  assign pm_en   = s0_v;
-  assign pm_addr = pc[s0_tid];
+  wire          s0_run  = s0_here && running[s0_tid];
+  reg           m_v, m_we;              // ld or st of the thread that is in S0 now
+  reg [8:0]     m_addr;
+  reg [15:0]    m_data;
+  reg [2:0]     m_reg;
+
+  // The host takes a turn that nobody uses. If there is none for 4 clocks, all threads run, and it takes one from a thread.
+  // That thread fetches again in its next turn. A lost turn cannot change a result, that is the promise in
+  // docs/architecture.md. It can make a program with no time to spare LATE, so free turns come first.
+  reg [1:0]     h_wait;
+  assign h_gnt = h_req && !m_v && (!s0_run || (&h_wait));
+  wire          s0_v = s0_run && !m_v && !h_gnt;
+  assign pm_en   = m_v || h_gnt || s0_v;
+  assign pm_we   = m_v ? m_we : (h_gnt && h_we);
+  assign pm_addr = m_v ? m_addr : h_gnt ? h_addr : pc[s0_tid];
+  assign pm_din  = m_v ? {16'd0, m_data} : h_din;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n)               h_wait <= 2'd0;
+    else if (!h_req || h_gnt) h_wait <= 2'd0;
+    else if (!(&h_wait))      h_wait <= h_wait + 2'd1;
+
+  wire [NT-1:0] in_empty, out_full;     // the byte FIFOs
 
   // An instruction of a thread that is being started or stopped goes no further.
   wire [NT-1:0] kill = start | stop;
@@ -142,7 +184,9 @@ module hs_core #(
   reg          s1_v;
   reg [TW-1:0] s1_tid;
   reg [8:0]    s1_pc;
-  wire [31:0]  ir = pm_dout;
+  reg          s1_ld;                   // the word is not an instruction, but what ld has read
+  reg [2:0]    s1_reg;
+  wire [31:0]  ir = s1_ld ? {G_ALU, 3'd0, s1_reg, 4'd0, 1'b1, 2'd0, pm_dout[15:0]} : pm_dout;     // mov REG, number
   wire [2:0]   s1_g    = ir[31:29];
   wire [4:0]   s1_cond = ir[28:24];
 
@@ -171,6 +215,10 @@ module hs_core #(
     if (s1_g == G_STEP) begin
       a_code = R_CNT;
       b_code = R_PER;
+    end
+    if (s1_g == G_IO) begin                                       // push: the byte. ld, st: index and register
+      a_code = ir[20] ? R_Y : R_X;
+      b_code = (ir[28:26] != 3'd1) ? {1'b0, ir[25:23]} : ir[24] ? R_X : R_ISR;
     end
     if (s1_g == G_JMP) begin
       a_code = R_X;
@@ -249,7 +297,11 @@ module hs_core #(
   wire is_decnz = is_jmp && (cond == 5'd2);
   wire is_step = (g == G_STEP);
   wire is_wait = (g == G_WAIT);
-  wire not_built = (g == G_IO);         // Y7
+  wire is_pull = (g == G_IO) && (fn == 3'd0);
+  wire is_push = (g == G_IO) && (fn == 3'd1);
+  wire is_ld   = (g == G_IO) && (fn == 3'd2);
+  wire is_st   = (g == G_IO) && (fn == 3'd3);
+  wire is_irq  = (g == G_IO) && (fn == 3'd4);
   wire st_samp = is_step && s2_ir[18];
   wire st_trk  = is_step && s2_ir[14];
 
@@ -386,7 +438,7 @@ module hs_core #(
 
   // Every reason to wait is in this one signal.
   wire must_wait = ahead || (need_walk && !place_gone && !settled) || (st_drive && q_full[s2_tid])
-                || (is_wait && !wt_end) || not_built;
+                || (is_wait && !wt_end) || (is_pull && in_empty[s2_tid]) || is_ld;     // ld ends as a mov
   wire go        = s2_v && (illegal || !must_wait);
 
   // ---- values
@@ -400,7 +452,7 @@ module hs_core #(
   wire [15:0] b        = (has_src && src == R_AGE) ? age : (rd_gap && trk_none) ? 16'hFFFF : s2_b;
 
   reg [15:0] alu;
-  wire [2:0] alu_op = is_decnz ? 3'd2 : fn;
+  wire [2:0] alu_op = is_decnz ? 3'd2 : is_st ? 3'd0 : fn;
   always @*
     case (alu_op)
       3'd0:    alu = b;
@@ -487,6 +539,10 @@ module hs_core #(
   reg [3:0]    s3_ev;
   reg          s3_hunt, s3_take, s3_hfree;  // for the walker. These work without fire: they only move the search
   reg [3:0]    s3_hmask;
+  reg          s3_pull, s3_send, s3_st, s3_irq;
+  reg          s3_ld;                   // works without fire: it only reads
+  reg [2:0]    s3_reg;                  // ld: register. push: {to a thread, which}
+  reg [8:0]    s3_addr;
 
   wire [74:0] j_mark = w_mark[75*s3_src +: 75];
 `ifdef HS_TRACE
@@ -494,11 +550,21 @@ module hs_core #(
 `else
   wire stall = 1'b0;
 `endif
+  // ---- FIFOs
+  reg [2:0]     level [0:NT-1];           // bytes in each input FIFO
+  wire [TW-1:0] to       = s3_reg[TW-1:0];
+  wire          to_none  = (NT != 4) && s3_reg[1];                  // a thread that is not built: wait for ever
+  wire          no_room  = s3_reg[2] ? (to_none || level[to] >= 3'd3 || in_push[to]) : out_full[s3_tid];
+  wire [8*NT-1:0] in_dout;
+  wire [7:0]    pulled   = in_dout[8*s3_tid +: 8];
   wire fire = s3_v && !stall
            && !(|start) && !kill[s3_tid]    // see "Start" on top
-           && !(s3_back && j_mark[74]);     // the mark died, or was cleared, after S2: look again next turn
+           && !(s3_back && j_mark[74])      // the mark died, or was cleared, after S2: look again next turn
+           && !(s3_send && no_room);        // looked at only here, because others can fill the FIFO after S2
 
   wire        done  = fire && !s3_illegal;
+  assign set_irq = (done && s3_irq) ? (4'd1 << s3_reg[1:0]) : 4'd0;
+
   wire        hunting = s3_hunt && !(|start) && !kill[s3_tid];
   wire [25:0] t_wr  = s3_back ? j_mark[25:0] : s3_t;
   wire        fresh = s3_renew || s3_back;  // a new place, so the thread is not too old any more
@@ -514,7 +580,9 @@ module hs_core #(
   // ---- the pipeline
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      s1_v <= 1'b0; s1_tid <= {TW{1'b0}}; s1_pc <= 9'd0;
+      s1_v <= 1'b0; s1_tid <= {TW{1'b0}}; s1_pc <= 9'd0; s1_ld <= 1'b0; s1_reg <= 3'd0;
+      m_v <= 1'b0; m_we <= 1'b0; m_addr <= 9'd0; m_data <= 16'd0; m_reg <= 3'd0;
+      s3_pull <= 1'b0; s3_send <= 1'b0; s3_st <= 1'b0; s3_irq <= 1'b0; s3_ld <= 1'b0; s3_reg <= 3'd0; s3_addr <= 9'd0;
       s2_v <= 1'b0; s2_tid <= {TW{1'b0}}; s2_pc <= 9'd0; s2_ir <= 32'd0;
       s2_a <= 16'd0; s2_b <= 16'd0; s2_bf <= 4'd0; s2_t <= 26'd0; s2_flag <= 1'b0;
       s3_v <= 1'b0; s3_tid <= {TW{1'b0}}; s3_pc_new <= 9'd0; s3_t <= 26'd0; s3_r <= 16'd0; s3_wr <= 7'd0;
@@ -527,7 +595,15 @@ module hs_core #(
       s3_ended <= 1'b0; s3_ev <= 4'd0; s3_hunt <= 1'b0; s3_take <= 1'b0; s3_hfree <= 1'b0; s3_hmask <= 4'd0;
       s3_illegal <= 1'b0; s3_lost <= 1'b0; s3_sync <= 1'b0; s3_src <= {TW{1'b0}};
     end else begin
-      s1_v    <= s0_v && !kill[s0_tid];
+      m_v     <= (s3_ld && !(|start) && !kill[s3_tid]) || (done && s3_st);
+      m_we    <= s3_st;
+      m_addr  <= s3_addr;
+      m_data  <= s3_r;
+      m_reg   <= s3_reg;
+
+      s1_v    <= (s0_v || (m_v && !m_we)) && !kill[s0_tid];
+      s1_ld   <= m_v;
+      s1_reg  <= m_reg;
       s1_tid  <= s0_tid;
       s1_pc   <= pc[s0_tid];
 
@@ -549,7 +625,7 @@ module hs_core #(
       s3_tid       <= s2_tid;
       s3_pc_new    <= pc_new;
       s3_t         <= t_new;
-      s3_r         <= is_wait ? gap_n : alu;
+      s3_r         <= is_wait ? gap_n : (is_push && s2_ir[25] && !s2_ir[24]) ? {8'd0, s2_b[15:8]} : is_push ? s2_b : alu;
       s3_wr        <= is_alu ? (7'd1 << s2_ir[25:23]) : is_decnz ? (7'd1 << R_CNT) : 7'd0;
       s3_move      <= is_adv || is_advr || is_sync || is_step || is_wait || renew_lost;
       s3_renew     <= renew_lost || renew_sync;
@@ -566,6 +642,14 @@ module hs_core #(
       s3_illegal   <= illegal;
       s3_lost      <= renew_lost || lost_gap || lost_back;
 
+      s3_pull      <= is_pull;
+      s3_send      <= is_push;
+      s3_st        <= is_st;
+      s3_irq       <= is_irq;
+      s3_ld        <= s2_v && is_ld && !illegal && !ahead && !kill[s2_tid];
+      s3_reg       <= is_push ? s2_ir[23:21] : is_irq ? {1'b0, s2_ir[1:0]} : s2_ir[25:23];
+      s3_addr      <= s2_ir[8:0] + s2_a[8:0];               // wraps at 512
+
       s3_push      <= st_drive;
       // The queue compares signed times. For a T that is too old that would look like the future, and with trk or LOST the
       // time that counts is not in s3_t. All of these are late, whatever time is given.
@@ -576,7 +660,7 @@ module hs_core #(
       s3_shift     <= uses_osr;
       s3_loop      <= st_loop;
       s3_trk       <= st_trk;
-      s3_lsb       <= is_step ? s2_ir[0] : s2_ir[17];
+      s3_lsb       <= is_step ? s2_ir[0] : is_pull ? s2_ir[25] : s2_ir[17];
       s3_samp      <= samp;
       s3_bit       <= s_bit;
       s3_mis       <= ever_n[s_wire] && (s_bit != drv_n[s_wire]);
@@ -634,6 +718,7 @@ module hs_core #(
           ever[s3_tid] <= s3_ever;
         end
         if (s3_shift) osr[s3_tid] <= s3_lsb ? {1'b0, w_osr[15:1]} : {w_osr[14:0], 1'b0};
+        if (s3_pull)  osr[s3_tid] <= s3_lsb ? {8'd0, pulled} : {pulled, 8'd0};
         if (s3_loop)  cnt[s3_tid] <= cnt[s3_tid] - 8'd1;
         if (s3_samp) begin
           isr[s3_tid]   <= s3_lsb ? {s3_bit, w_isr[15:1]} : {w_isr[14:0], s3_bit};
@@ -704,6 +789,23 @@ module hs_core #(
           .mark_set(mine && s3_mark), .mark_clr(start[i]), .mark_t(s3_t), .mark_old(s3_mark_old),
           .jump(mine && s3_back), .j_mark(j_mark), .mark(w_mark[75*i +: 75])
       );
+      // A start empties both FIFOs. A stop leaves them, so the host can still fetch what the thread has sent.
+      wire push_here = done && s3_send && s3_reg[2] && (to == ME[TW-1:0]);
+      wire do_pull   = mine && s3_pull;
+      wire do_push   = push_here || (in_push[i] && !in_full[i]);
+      hs_fifo #(.W(8), .LOG2(2)) in_fifo (
+          .clk(clk), .rst_n(rst_n), .flush(start[i]), .push(push_here || in_push[i]), .din(in_push[i] ? in_din : s3_r[7:0]),
+          .full(in_full[i]), .pop(do_pull), .dout(in_dout[8*i +: 8]), .empty(in_empty[i])
+      );
+      hs_fifo #(.W(8), .LOG2(2)) out_fifo (
+          .clk(clk), .rst_n(rst_n), .flush(start[i]), .push(mine && s3_send && !s3_reg[2]), .din(s3_r[7:0]),
+          .full(out_full[i]), .pop(out_pop[i]), .dout(out_dout[8*i +: 8]), .empty(out_empty[i])
+      );
+      always @(posedge clk or negedge rst_n)
+        if (!rst_n)                  level[i] <= 3'd0;
+        else if (start[i])           level[i] <= 3'd0;
+        else if (do_push && !do_pull) level[i] <= level[i] + 3'd1;
+        else if (do_pull && !do_push) level[i] <= level[i] - 3'd1;
       hs_actq queue (
           .clk(clk), .rst_n(rst_n), .flush(kill[i]), .replay(1'b0),       // replay: Y11
           .now(now), .push(mine && s3_push), .t(s3_push_now ? now : s3_t[25:4]), .act(s3_act), .full(q_full[i]),
@@ -717,13 +819,16 @@ module hs_core #(
   // ================================================================== trace, for lockstep. Nothing above depends on it
 `ifdef HS_TRACE
   reg [8:0]  t3_pc;
-  reg [31:0] t3_ir;
+  reg [31:0] t3_ir, t2_ir, t4_ir, t5_ir;    // for ld, the word itself comes back from its first turn
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      t3_pc <= 9'd0;  t3_ir <= 32'd0;  tr_valid <= 1'b0;  tr_tid <= 2'd0;  tr_pc <= 9'd0;  tr_ir <= 32'd0;
+      t3_pc <= 9'd0;  t3_ir <= 32'd0;  t2_ir <= 32'd0;  t4_ir <= 32'd0;  t5_ir <= 32'd0;  tr_valid <= 1'b0;  tr_tid <= 2'd0;  tr_pc <= 9'd0;  tr_ir <= 32'd0;
     end else begin
       t3_pc    <= s2_pc;
-      t3_ir    <= s2_ir;
+      t2_ir    <= s1_ld ? t5_ir : ir;
+      t3_ir    <= t2_ir;
+      t4_ir    <= t3_ir;
+      t5_ir    <= t4_ir;
       tr_valid <= done;
       tr_tid   <= {{(2-TW){1'b0}}, s3_tid};
       tr_pc    <= t3_pc;
