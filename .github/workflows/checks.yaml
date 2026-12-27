@@ -37,4 +37,29 @@ jobs:
       - name: Lint
         run: |
           verilator --version   # warnings differ between versions
-          verilator --lint-only -Wall src/*.v
+          # Until the top uses hs_core, finished blocks are not connected yet, and Verilator sees many top modules.
+          # Only that warning is allowed, and only until then. Afterwards an unconnected block fails again.
+          allow=""
+          grep -qE '^[[:space:]]*hs_core\b' src/tt_um_halolb39102_hindsight.v || allow="-Wno-MULTITOP"
+          verilator --lint-only -Wall $allow src/*.v
+
+  judges:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Install Icarus and sigrok
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iverilog sigrok-cli
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install cocotb
+        run: pip install -r test/requirements.txt
+
+      - name: Judges against each other, and planted errors
+        run: cd test/judges && make
