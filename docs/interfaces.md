@@ -116,14 +116,21 @@ All values are after the instruction. The model gives the same fields through `C
 
 With `HS_TRACE` defined, `hs_core` also has the input `stall_req`. While it is 1, no instruction may finish. Tests and proofs drive it to show that results do not change.
 
-## Meeting points
+## Merges
 
-Merge into `main` three times, not once at the end. A first merge on January 13 would leave no time to fix what does not fit.
+We merge when prompts are finished, not on dates. Each merge waits for one named prompt from each person, because the next prompts need what those produced.
 
-| When | What must work together |
-|---|---|
-| Jan 2 | RTL runs a UART program that Kaan assembled, in Zihong's test bench |
-| Jan 6 | UART, SPI and I2C pass on the RTL. Instruction set is frozen (tag `isa-freeze`) |
-| Jan 12 | Everything passes on RTL and gate level, and the 8x4 layout is green |
+| Merge | When these are done | What must work on `main` afterwards | What it unlocks |
+|---|---|---|---|
+| 1, the spec | Y1, K1, Z1 | Open spec questions are answered in `docs/`. Phase 0 is green | Y2, K2 and everything after |
+| 2, the parts | Y4, K3, Z3 | Yisheng's small blocks pass their own tests. The model is complete. The judges work | Z4 (needs the model), Z7 (needs the blocks) |
+| 3, the first chip | Y9, K6, Z4 | UART, SPI and I2C run on the RTL in Zihong's test bench. Then tag `isa-freeze` | Z5, Z6, Z8, Z9, K9 |
+| 4, the final chip | Y11 job 1, K9, Z10 | All tests pass on the RTL and no known bug is open | Z11, which hardens it and tags `rtl-freeze` |
+| 5, the write-up | K11, Z12 | R1 to R11 in `docs/spec.md` all have links | Submission |
 
-Order each time: Yisheng merges first, then Kaan, then Zihong.
+- **Order:** Yisheng, then Kaan, then Zihong. Each is a pull request that another person reads.
+- **Done** means that the prompt's own "Done when" line is met and the output was shown.
+- **Waiting?** Go on with your next prompt if nothing it needs is missing. The last column says what is blocked.
+- **One person is stuck** and the other two have been waiting for a day: merge the two finished parts, and help the third.
+- After merge 3, a bug fix goes to `main` as soon as it passes. It does not wait for the next merge.
+- The dates in the prompt files show whether we are on time. They do not trigger a merge. Only the deadline is fixed: submit on Jan 17.

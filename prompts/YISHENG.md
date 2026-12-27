@@ -5,18 +5,22 @@ You build the Verilog in `src/`. 11 prompts. Branch `yisheng/rtl`.
 | # | Purpose | By |
 |---|---|---|
 | Y1 | Understand the design and find holes in the spec | Dec 28 |
+| | **MERGE 1, the spec: push, tell the others, use the merge prompt in README.md** | |
 | Y2 | Small parts: FIFO, action queue, pads, memories | Dec 29 |
 | Y3 | The log: turn pin changes into history | Dec 30 |
 | Y4 | The walker: answer "what was the wire at time T?" | Dec 31 |
+| | **MERGE 2, the parts: push, tell the others, use the merge prompt in README.md** | |
 | Y5 | The core, part 1: pipeline, ALU, jumps, time | Jan 1 |
 | Y6 | The core, part 2: STEP and WAIT | Jan 2 |
 | Y7 | FIFOs, memory access and interrupts | Jan 2 |
 | Y8 | Host link and registers | Jan 3 |
 | Y9 | Top level, and the first real program on the chip | Jan 3 |
+| | **MERGE 3, the first chip: push, tell the others, use the merge prompt in README.md** | |
 | Y10 | Size and speed | Jan 5 |
 | Y11 | Freeze and replay, then hold the line until the RTL freeze | Jan 6, then to Jan 13 |
+| | **MERGE 4, the final chip, after job 1 of Y11: push, tell the others, use the merge prompt in README.md** | |
 
-For the Jan 2 meeting point, Zihong can load programs straight into `hs_prog_mem` if the host link (Y8) is not ready.
+The merges depend on prompts. The "By" column only shows whether you are on time.
 
 ---
 
@@ -416,7 +420,7 @@ before and after table is in docs/rtl-notes.md. Everything labelled MEASURED.
 ## Y11. Freeze and replay, then hold the line until the RTL freeze
 
 ```
-Two jobs. The first adds the last feature. The second is how we work from now to January 13.
+Two jobs. The first adds the last feature. The second is how we work from now to the tag rtl-freeze.
 
 Job 1: freeze and replay, as in docs/interfaces.md.
 - Freeze by register, on any fault, or on a rising edge of ui_in[3]. An entry that is already in the burst FIFO still

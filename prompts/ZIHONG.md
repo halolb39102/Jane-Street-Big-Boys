@@ -7,17 +7,24 @@ You are the only one who tells the others "no". Everything the write-up claims m
 | # | Purpose | By |
 |---|---|---|
 | Z1 | Phase 0: get the UART to a green layout | Dec 28 |
+| | **MERGE 1, the spec: push, tell the others, use the merge prompt in README.md** | |
 | Z2 | Prove the two memories in an 8x4 layout before anything depends on them | Dec 31 |
 | Z3 | Independent judges for UART, SPI and I2C | Dec 31 |
+| | **MERGE 2, the parts: push, tell the others, use the merge prompt in README.md** | |
 | Z4 | Chip test bench and host driver, running before the RTL exists | Jan 2 |
+| | **MERGE 3, the first chip: push, tell the others, use the merge prompt in README.md** | |
 | Z5 | First hardening of the real chip, and the SRAM decision | Jan 3 |
 | Z6 | Lockstep: random programs on RTL and model | Jan 7 |
 | Z7 | Proofs of the small parts | Jan 8 |
 | Z8 | The promise: proof that stalls cannot change a result | Jan 10 |
 | Z9 | Protocol and fault tests on the whole chip | Jan 10 |
 | Z10 | Test the tests with planted bugs | Jan 11 |
+| | **MERGE 4, the final chip: push, tell the others, use the merge prompt in README.md** | |
 | Z11 | Final layout and gate-level runs | Jan 13 |
 | Z12 | Reports | Jan 15 |
+| | **MERGE 5, the write-up: push, tell the others, use the merge prompt in README.md** | |
+
+The merges depend on prompts. The "By" column only shows whether you are on time.
 
 ---
 
@@ -114,7 +121,7 @@ After the run, check all of these, and never only that the job is green:
 Never edit only the LEF to get through precheck.
 
 Done when all six are answered with evidence. If one fails after a full day: stop, show me what you tried, and give
-me the cost of the fallback in docs/spec.md. The decision is due on January 3.
+me the cost of the fallback in docs/spec.md. The decision is made in Z5.
 ```
 
 ---
@@ -149,7 +156,7 @@ Done when the judges pass against each other, and every planted error is found.
 ## Z4. Chip test bench and host driver, running before the RTL exists
 
 ```
-Yisheng's chip arrives around January 2. Your test bench must be ready before that, so build it against the model.
+The whole chip arrives at merge 3. Your test bench must be ready before that, so build it against the model.
 
 1. test/hs_host.py: an SPI controller in cocotb that speaks the host link of docs/interfaces.md, with functions to
    read and write registers, load and check a program, start, stop, send and receive bytes, read status and history.
@@ -179,9 +186,9 @@ Done when the whole first set passes on the model, and runs against the empty to
 ## Z5. First hardening of the real chip, and the SRAM decision
 
 ```
-Harden the real RTL at 8x4 for the first time, on January 3, even if it is not finished. The aim is to learn.
+Harden the real RTL at 8x4 for the first time, as soon as Y9 exists, even if it is not finished. The aim is to learn.
 
-1. Take main after the first merge. Bring over the floorplan and settings from the SRAM trial. Set tiles to "8x4" and
+1. Take main after merge 3. If Y9 is on Yisheng's branch before that, do not wait: harden it from a trial branch. Bring over the floorplan and settings from the SRAM trial. Set tiles to "8x4" and
    CLOCK_PERIOD to 16.67. Everything else in src/config.json stays as the template has it. For each key that you
    change, write the reason in docs/layout.md.
 2. Constraints: write one SDC file, used for both PNR_SDC_FILE and SIGNOFF_SDC_FILE. It replaces the defaults, so it
@@ -370,7 +377,7 @@ Done when no survivor is unexplained, and the table is in docs/verification.md.
 ## Z11. Final layout and gate-level runs
 
 ```
-January 11 to 13. Harden the final RTL and prove that the layout is the chip we tested.
+Start after merge 4. Harden the final RTL and prove that the layout is the chip we tested.
 
 1. Harden at 60 MHz. Hand logic problems to Yisheng by January 12 at the latest. If 60 MHz fails with only small
    negative slack, try in this order: density, macro halo, synthesis strategy, hold margins. If it still fails, bring

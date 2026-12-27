@@ -74,4 +74,4 @@ Cut in this order: extra protocols, replay mode, then two of the four threads. N
 
 ## Phase 0
 
-The design in `src/` today is a fixed UART transmitter, only to prove the path to a layout. Checked before the first push: lint clean, 2 of 2 tests on RTL, 2 of 2 on a netlist mapped to the real cells. Layout and precheck run on GitHub and are recorded in `docs/ai-log.md` once green.
+The design in `src/` today is a fixed UART transmitter, only to prove the path to a layout. Checked: lint clean, 2 of 2 tests on RTL, and on GitHub the jobs `gds`, `precheck` and `gl_test` passed on commit 9cfc855 ([run](https://github.com/halolb39102/Jane-Street-Big-Boys/actions/runs/52054404989)).

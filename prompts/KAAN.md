@@ -7,16 +7,23 @@ A first version of the assembler, the model and eight programs is already in the
 | # | Purpose | By |
 |---|---|---|
 | K1 | Attack the instruction set on paper before it is frozen | Dec 28 |
+| | **MERGE 1, the spec: push, tell the others, use the merge prompt in README.md** | |
 | K2 | Make the assembler a tool people trust | Dec 30 |
 | K3 | Make the model complete and exact | Jan 1 |
+| | **MERGE 2, the parts: push, tell the others, use the merge prompt in README.md** | |
 | K4 | UART: the reference protocol | Jan 1 |
 | K5 | SPI: four modes, both roles | Jan 3 |
 | K6 | I2C: the hard one | Jan 5 |
+| | **MERGE 3, the first chip: push, tell the others, use the merge prompt in README.md** | |
 | K7 | Host driver for the demo board | Jan 6 |
 | K8 | The three demos that show the idea | Jan 8 |
 | K9 | Protocols drawn by lot after the freeze | Jan 9 to 10 |
+| | **MERGE 4, the final chip: push, tell the others, use the merge prompt in README.md** | |
 | K10 | Stretch protocols | only if K1 to K9 are done |
 | K11 | README, tutorial and protocol pages | Jan 14 to 16 |
+| | **MERGE 5, the write-up: push, tell the others, use the merge prompt in README.md** | |
+
+The merges depend on prompts. The "By" column only shows whether you are on time.
 
 ---
 
@@ -51,7 +58,7 @@ How to work:
 ## K1. Attack the instruction set on paper before it is frozen
 
 ```
-The instruction set freezes on January 6. After that a mistake stays in the silicon. Your job today is to break it.
+The instruction set freezes at merge 3. After that a mistake stays in the silicon. Your job today is to break it.
 Change no code. The output is a report in tools/isa-review.md.
 
 1. For each protocol below, write the inner loop in our assembly, with turns counted per bit. Say whether it works, at
@@ -319,7 +326,7 @@ Done when the commit order proves the draw was fair, and sigrok's output is in t
 
 ---
 
-## K10. Stretch protocols (only if K1 to K9 are done and Jan 12 has not passed)
+## K10. Stretch protocols (only if K1 to K9 are done and we agree there is time)
 
 ```
 Ask me first whether we have time. Take them in this order, one per session, and stop when I say so.

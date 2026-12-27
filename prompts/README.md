@@ -22,8 +22,37 @@ You also want Verilator, Yosys and Icarus Verilog 13. The [OSS CAD Suite](https:
 
 **Why the parts do not collide.** Each person edits different folders, and `docs/interfaces.md` fixes everything that crosses a border. Nobody has to wait: Kaan and Zihong work against the model until the RTL arrives, and Yisheng has his own small test benches.
 
-**Merge three times, not once:** Jan 2, Jan 6 and Jan 12. Order: Yisheng, Kaan, Zihong. Each merge is a pull request that another person reads.
+## Merges
+
+We merge after certain prompts, not on dates. Your file shows a line like `MERGE 2` in its prompt table. When you reach it, stop, push, and tell the others.
+
+| Merge | Yisheng has done | Kaan has done | Zihong has done |
+|---|---|---|---|
+| 1, the spec | Y1 | K1 | Z1 |
+| 2, the parts | Y4 | K3 | Z3 |
+| 3, the first chip, then tag `isa-freeze` | Y9 | K6 | Z4 |
+| 4, the final chip | Y11 job 1 | K9 | Z10 |
+| 5, the write-up | | K11 | Z12 |
+
+Details and the reasons are in [docs/interfaces.md](../docs/interfaces.md), section "Merges". While you wait, go on with your next prompt unless that table says it is blocked.
+
+**Merge prompt.** Order: Yisheng, Kaan, Zihong. Each person pastes this into a new chat on their own branch:
+
 ```
-git fetch && git merge origin/main     # on your branch, fix anything here first
-git push -u origin HEAD                # then open the pull request on GitHub
+Read CLAUDE.md and the section "Merges" in docs/interfaces.md. We are doing merge number N. I am <name>.
+
+1. Check that every prompt of mine up to this merge meets its "Done when" line. Run the checks again and show the
+   output. If one is not met, stop and tell me.
+2. git fetch, then merge origin/main into my branch. If there is a conflict in a file that is not mine, take the
+   version from main and tell me. If it is in a file of mine, explain both sides before you solve it.
+3. Run python3 -m pytest tools -q, the lint, and cd test && make. Show the output.
+4. If something fails only after merging, find out whose part is at fault by quoting docs/isa.md or
+   docs/interfaces.md. Fix it only if the file is mine. Otherwise write a bug report for its owner.
+5. When all is green, show me the list of changed files and wait for my OK. Then push my branch and open a pull
+   request named "Merge N: <name>", with what works now and what does not.
+```
+
+The last person of each merge checks the "must work" column in `docs/interfaces.md` on `main`. After merge 3 that person also sets the tag:
+```
+git checkout main && git pull && git tag isa-freeze && git push origin isa-freeze
 ```

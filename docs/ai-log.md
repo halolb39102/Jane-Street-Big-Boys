@@ -10,7 +10,7 @@ Columns: date, task, tool, what it did, what it got wrong, how we checked.
 |---|---|---|---|---|---|
 | Dec 26 | Design | Claude Opus 5.6 | Read 20 public entries, proposed the rewindable log, wrote the model, assembler and example programs | First idea, one program for both ends of a wire, already existed in Duet. In the first instruction set, one shift register for both directions broke full-duplex SPI. Two threads on one pad overwrote each other. It first assumed the LATE flag would catch a reply that is too slow for the bus. It does not | Searched the other repos before choosing. 37 tests with independent device models. The last mistake was caught by a test and is written down as a limit |
 | Dec 26 | Size check | Claude Opus 5.6, Yosys 0.72 | Mapped a throwaway sketch to the IHP cells: 15,526 cells, 0.266 mm² | The sketch is not the real RTL and has no wires, so the final number will differ | Tool output |
-| Dec 26 | Phase 0 UART | Claude Opus 5.6 | Wrote the fixed UART and its test | Gate-level simulation failed with Icarus 12. Version 13, which Tiny Tapeout uses, was needed | Lint clean, 2 of 2 on RTL, 2 of 2 on mapped cells, Tiny Tapeout's project check. Layout: not run yet |
+| Dec 26 | Phase 0 UART | Claude Opus 5.6 | Wrote the fixed UART and its test | Gate-level simulation failed with Icarus 12. Version 13, which Tiny Tapeout uses, was needed | Lint clean, 2 of 2 on RTL, 2 of 2 on mapped cells, Tiny Tapeout's project check. On GitHub: gds, precheck and gl_test passed on commit 9cfc855 |
 
 ## Yisheng
 

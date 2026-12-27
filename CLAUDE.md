@@ -20,7 +20,7 @@ We are building Hindsight, a protocol chip for the Jane Street / Tiny Tapeout co
 ## The spec is a contract
 - `docs/isa.md` and `docs/interfaces.md` are fixed. If they are unclear, contradict each other, or are wrong, stop. Write the question with a small example. Do not pick an answer quietly.
 - The session that writes RTL must not open `tools/hindsight/ideal.py`. The session that writes the model must not open `src/`. A mistake copied from one to the other hides itself from the lockstep test.
-- After the tag `isa-freeze`, nobody changes the instruction set. After `rtl-freeze`, only fixes for bugs that a test shows.
+- After the tag `isa-freeze` (set at merge 3), nobody changes the instruction set. After `rtl-freeze`, only fixes for bugs that a test shows.
 
 ## Verilog
 - Verilog-2005, one module per file, `` `default_nettype none ``, explicit widths.
@@ -42,3 +42,4 @@ Icarus 12 leaves the IHP flip-flops unknown at gate level. Use 13.
 2. Say what you did not check.
 3. Add one line to your person's section of `docs/ai-log.md`.
 4. Commit on this branch with a message that says why. Do not push or merge unless asked.
+5. If this prompt completes our part of a merge (table "Merges" in `docs/interfaces.md`), say so, and say whose parts are still missing.
