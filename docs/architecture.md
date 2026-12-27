@@ -48,7 +48,7 @@ Four rules make it true, and each is a proof target:
 
 It also makes the hardware simpler. Memory ports can use plain priority instead of fixed time slots, because a delay cannot change a result.
 
-**What it does not promise.** LATE means "the time the program asked for had passed". It cannot tell that a program asked for a reply that is too slow for the bus. `txempty` and shared memory can break the promise, so the assembler marks programs that use them.
+**What it does not promise.** LATE means "the time the program asked for had passed". It cannot tell that a program asked for a reply that is too slow for the bus. `txempty`, shared memory, `back` to another thread's mark, and two writers on one FIFO can break the promise, so the assembler marks programs that use them.
 
 ## Blocks
 
