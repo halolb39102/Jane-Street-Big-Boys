@@ -16,8 +16,8 @@
   "PL_TARGET_DENSITY_PCT": 60,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
-  "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "CLOCK_PERIOD": 20,
+  "//": "The value is in nanoseconds, so 16.67ns == 60MHz.",
+  "CLOCK_PERIOD": 16.67,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
@@ -30,6 +30,59 @@
   "//": "If you need a custom clock configuration, read the following documentation first:",
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
+
+  "//": "======== Two IHP memories, after TinyTapeout/ttihp-cmos5l-sram-example ========",
+
+  "//": "Run Project.ExtendPowerStripes (librelane_plugin_sram_pdn.py) after the PDN generator.",
+  "meta": {
+    "flow": "Classic",
+    "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
+  },
+
+  "//": "Both at x = 3.36 + 115 x 11.24, so their power columns line up with each other and with the stripes.",
+  "//": "NOT at the left edge: all 43 tile pins are on Metal4 at the top, x = 30 to 191. Stripes cannot cross them, and",
+  "//": "a memory below them loses most of its power columns there.",
+  "//": "PROG is flipped (FS), so its pins face up. LOG is not (N), so its pins face down. Channel between: 171.54 um.",
+  "MACROS": {
+    "RM_IHPSG13_1P_512x32_c2_bm_bist": {
+      "instances": { "prog_sram": { "location": [1295.96, 3.78], "orientation": "FS" } },
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x32_c2_bm_bist.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x32_c2_bm_bist.lef"],
+      "lib": {
+        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x32_c2_bm_bist_typ_1p20V_25C.lib"],
+        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x32_c2_bm_bist_fast_1p32V_m55C.lib"],
+        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x32_c2_bm_bist_slow_1p08V_125C.lib"]
+      }
+    },
+    "RM_IHPSG13_1P_1024x32_c2_bm_bist": {
+      "instances": { "log_sram": { "location": [1295.96, 366.66], "orientation": "N" } },
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_1024x32_c2_bm_bist.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_1024x32_c2_bm_bist.lef"],
+      "lib": {
+        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x32_c2_bm_bist_typ_1p20V_25C.lib"],
+        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x32_c2_bm_bist_fast_1p32V_m55C.lib"],
+        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x32_c2_bm_bist_slow_1p08V_125C.lib"]
+      }
+    }
+  },
+  "PDN_MACRO_CONNECTIONS": [
+    "prog_sram VPWR VGND VDD! VSS!",
+    "prog_sram VPWR VGND VDDARRAY! VSS!",
+    "log_sram VPWR VGND VDD! VSS!",
+    "log_sram VPWR VGND VDDARRAY! VSS!"
+  ],
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+
+  "//": "pdngen checks the memories' power before ExtendPowerStripes connects it, so it reports errors there.",
+  "//": "LVS and the IR drop report are what must be clean.",
+  "ERROR_ON_PDN_VIOLATIONS": 0,
+
+  "//": "Magic reports errors inside the memories. The precheck runs the full KLayout DRC on the final GDS.",
+  "RUN_MAGIC_DRC": 0,
+
+  "//": "Magic sees the memories as LEF outlines, so stripes over them look like illegal overlaps.",
+  "ERROR_ON_ILLEGAL_OVERLAPS": 0,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
@@ -58,8 +111,11 @@
   "IO_PIN_H_LENGTH": 2,
   "IO_PIN_V_LENGTH": 2,
 
-  "PDN_VPITCH": 50.0,
+  "//": "Stripes matched to the memories' Metal4 power columns: 44.96 = 4 x 11.24 um, VPWR to VGND 5.62 um.",
+  "PDN_VPITCH": 44.96,
   "PDN_VWIDTH": 2.1,
+  "PDN_VSPACING": 3.52,
+  "PDN_VOFFSET": 6.15,
 
   "//": "Clock",
   "RUN_CTS": 1,

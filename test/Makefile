@@ -6,7 +6,11 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = tt_um_halolb39102_hindsight.v
+PROJECT_SOURCES = tt_um_halolb39102_hindsight.v hs_sram_bb.v
+
+# IHP's own models of the two memories, for RTL and gate level. SIM empties the black boxes in hs_sram_bb.v.
+VERILOG_SOURCES += $(addprefix $(PWD)/sram_model/,RM_IHPSG13_1P_1024x32_c2_bm_bist.v RM_IHPSG13_1P_512x32_c2_bm_bist.v RM_IHPSG13_1P_core_behavioral_bm_bist.v)
+COMPILE_ARGS += -DFUNCTIONAL -DSIM
 
 ifneq ($(GATES),yes)
 
@@ -19,8 +23,6 @@ else
 # Gate level simulation:
 SIM_BUILD				= sim_build/gl
 COMPILE_ARGS    += -DGL_TEST
-COMPILE_ARGS    += -DFUNCTIONAL
-COMPILE_ARGS    += -DSIM
 # Cell models for the PDK in $(PDK) (ihp-sg13cmos5l or ihp-sg13g2), e.g. sg13cmos5l_stdcell.v
 PDK ?= ihp-sg13cmos5l
 PDK_CELL_PREFIX = $(patsubst ihp-%,%,$(PDK))
