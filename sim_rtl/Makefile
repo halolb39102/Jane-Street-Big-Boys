@@ -20,7 +20,10 @@ BLOCKS  := fifo actq pads mem walk50
 # Long benches come in parts with their own random numbers, so that make -j runs them side by side.
 LOGPARTS := log.0 log.1 log.2 log.3 log.4 log.5
 WPARTS  := walker.0 walker.1 walker.2 walker.3 walker.4 walker.5 walker.6
-PARTS   := $(LOGPARTS) $(WPARTS)
+# core: 0 to 3 programs, 4 illegal words, 5 start, marks and overtaking, 6 to 10 long sleeps. core2 is the build with two threads.
+CPARTS  := core.0 core.1 core.2 core.3 core.4 core.5 core.6 core.7 core.8 core.9 core.10
+C2PARTS := core2.0 core2.1 core2.2 core2.3 core2.4
+PARTS   := $(LOGPARTS) $(WPARTS) $(CPARTS) $(C2PARTS)
 # Verilator cannot build in a folder whose path has a space, so its files go to the system's folder for temporary files.
 VW      := $(or $(TMPDIR),/tmp)/hs_sim_$(shell echo "$(CURDIR)/$(B)" | cksum | cut -d' ' -f1)
 
@@ -55,6 +58,22 @@ $(WPARTS): $(VW)/tb_walker
 	@mkdir -p $(B)
 	@$(VW)/tb_walker +part=$(subst .,,$(suffix $@)) +verilator+seed+$(subst walker.,1,$@) > $(B)/$@.log; cat $(B)/$@.log
 	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
+core: $(CPARTS) $(C2PARTS)
+CSRC    := tb_core.sv $(S)/hs_core.v $(S)/hs_walker.v $(S)/hs_log.v $(S)/hs_fifo.v $(S)/hs_log_mem.v $(S)/hs_prog_mem.v $(S)/hs_sram_bb.v
+$(VW)/core/tb_core: NT = 4
+$(VW)/core2/tb_core: NT = 2
+$(VW)/core/tb_core $(VW)/core2/tb_core: $(CSRC)
+	@mkdir -p $(@D)
+	@verilator --binary --timing -j 4 -O3 -Wno-fatal -Wno-lint -Wno-style +define+HS_TRACE -GNT=$(NT) --top-module tb_core \
+	  --Mdir $(@D) -o tb_core $(CSRC) > $(@D)/build.log 2>&1 || { grep -A4 -i error $(@D)/build.log | head -40; exit 1; }
+$(B)/core/count.txt: gen_core.py ../tools/hindsight/isa.py
+	@python3 -B gen_core.py $(B)/core
+$(CPARTS): $(VW)/core/tb_core $(B)/core/count.txt
+$(C2PARTS): $(VW)/core2/tb_core $(B)/core/count.txt
+$(CPARTS) $(C2PARTS):
+	@$(VW)/$(basename $@)/tb_core +part=$(subst .,,$(suffix $@)) +dir=$(B)/core +verilator+seed+1$(subst .,,$(suffix $@)) \
+	  > $(B)/$@.log; cat $(B)/$@.log
+	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
 $(LOGPARTS):
 	@vvp -n $(B)/$(basename $@).vvp +part=$(subst .,,$(suffix $@)) > $(B)/$@.log; cat $(B)/$@.log
 	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
@@ -66,7 +85,9 @@ v2005:
 # Until the top uses every block, the blocks are tops of their own.
 lint:
 	@verilator --lint-only -Wall -Wno-MULTITOP $(S)/*.v && echo "PASS lint"
+	@verilator --lint-only -Wall -Wno-MULTITOP +define+HS_TRACE $(S)/*.v && echo "PASS lint with HS_TRACE"
+	@verilator --lint-only -Wall -GNT=2 --top-module hs_core $(S)/hs_core.v $(S)/hs_walker.v && echo "PASS lint of two threads"
 
 clean:
 	rm -rf $(B) $(VW)
-.PHONY: all lint v2005 clean log walker $(BLOCKS) $(PARTS)
+.PHONY: all lint v2005 clean log walker core $(BLOCKS) $(PARTS)

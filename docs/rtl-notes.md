@@ -294,6 +294,33 @@ What the core (Y5, Y6) must do:
 
 **LOST after `back` to a mark that was set far ahead.** The mark keeps the place from the moment it was set (trap D). If 1,024 entries arrive before its T, the place is gone, although the entry that covers T is still there. isa.md allows LOST to come early "a few entries". Here it can be up to about 1,000. Marks about 40 clocks ahead, as in `spi_ctrl.hs`, lose at most about 40.
 
+### Y5: the core without STEP, WAIT and IO
+
+STEP, WAIT and IO words wait for ever until Y6 and Y7 build them. Their illegal forms already halt the thread. `hs_core` contains the four walkers. Its ports are not in interfaces.md.
+
+**One signal.** S2 forms `go` from every reason to wait. S3 has `fire` = `go`, minus three things that can still happen in between: a start or a stop, a mark that died after S2 looked at it, and `stall_req`. `fire` gates every write. Only three bits per thread are written without it, because they are about time and not about the instruction: `behind`, `too_old`, `past`.
+
+**T against NOW needs memory, not only a subtraction.** Two cases read wrong when only 22-bit differences are used:
+- A thread that slept in a `pull` for 3,000,000 clocks looks 1,194,304 clocks ahead, and the limit of 2^19 would stop it. `behind` remembers which it is.
+- With the log frozen, the horizon stands still. After 2^21 clocks (35 ms) a T that is past it looks as if it were before it, and the walker calls it settled. That was a wrong read with no flag. `past` remembers it. Y6 must use the core's `settled`, not the walker's, and must treat `covers` for a timeout the same way.
+
+**A start** acts on all its threads in one clock, so they get the same T and the same place. It uses the S3 bus to the walkers, so the instruction that is in S3 then is tried again.
+
+**Bugs found while building this:**
+
+| Bug | Found by | Why the earlier tests missed it |
+|---|---|---|
+| `hs_walker`: `recentre` right after a `jump` compared the new T with the entry from before the jump, and went to a wrong place | random programs, `back` followed by `adv` | the Y4 bench only gave `recentre` after a settled answer |
+| Wrong read past a long frozen horizon, see above | the directed test "frozen for 3000000" | the Y4 bench never froze the log |
+
+Prompt Y5 lists the trace test with random `stall_req`. The bench also starts one thread again and again while the others must keep their exact traces. Two planted bugs were missed before that test existed.
+
+**Questions for the team:**
+- **Q20. GAP after a start.** isa.md says "all start at 0", and also that GAP reads 65,535 "until a TRK change is seen". Example: start, `adv 100` across an edge on W0, then `mov X, GAP`, with no WAIT so far. 0 or 65,535? Built: 65,535, because no WAIT has measured a pulse.
+- **Q21. Start and stop of the same thread in one write of RUN.** Example: write 0x11. Built: the start wins, so it is a restart.
+- **Q18 is still open.** Built as isa.md stands: a mark older than 2^20 clocks is LOST also while the log is frozen.
+- **Q22. LOST can come early in one more case.** A thread sleeps more than 2^20 clocks, uses no `sync`, moves T back near NOW with `adv`, and sets a mark. The mark is young, but `back` raises LOST. Exact would cost more state, and a wrong guess the other way would be silent.
+
 ### Size so far
 
 MEASURED with Yosys 0.72+141, typical library for area, each block alone, before layout. No latches, `check -assert` clean.
@@ -304,12 +331,15 @@ MEASURED with Yosys 0.72+141, typical library for area, each block alone, before
 | `hs_actq` | 526 | 143 | 0.0126 | 4 | 0.050 |
 | `hs_log` | 1,783 | 412 | 0.0328 | 1 | 0.033 |
 | `hs_pads` | 612 | 20 | 0.0065 | 1 | 0.007 |
-| Sum | | | | | **0.187** |
+| `hs_core` after Y5, with its 4 walkers | 10,606 | 1,618 | 0.1715 | 1 | 0.171 |
+| Sum, walkers counted once | | | | | **0.261** |
 
-The sketch had 0.266 mm² for all logic. The core, the host link and eight byte FIFOs are still to come, so the total will be above the sketch. The limit is 0.45. Timing was not measured.
+`hs_core` with two threads: 6,532 cells, 924 flip-flops, 0.101 mm².
+
+The sketch had 0.266 mm² for all logic. STEP, WAIT, IO, the host link and eight byte FIFOs are still to come, so the total will be above the sketch. The limit is 0.45. Timing was not measured.
 
 ## Not checked
 
 - Sections 1 to 6 were written before any RTL. The latency table still needs the measurement in Y6, and the flip-flop counts of the core and host need Y10.
-- No timing of any block. No gate-level simulation. `NT = 2` of `hs_log` was never run.
+- No timing of any block. No gate-level simulation. `NT = 2` runs the programs and illegal words of the core bench, but not the long sleeps.
 - Whether the model already behaves in one of these ways. Kaan has to answer that for each question, without reading `src/`.

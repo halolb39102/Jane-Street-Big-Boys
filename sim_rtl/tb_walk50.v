@@ -24,7 +24,7 @@ module tb_walk50;
     .wr_valid(wr_valid), .wr_data(wr_data), .rd_req(req), .rd_addr(ra), .rd_gnt(gnt[0]), .rd_data(dout), .ask(ask), .q(q),
     .settled(settled), .wires(wires), .covers(), .n_ok(n_ok), .n_time(), .n_wires(), .over(over), .trk_known(), .trk_gap(),
     .trk_old(), .trk_time(), .take(1'b0), .recentre(1'b0), .t_new(q), .renew(renew), .renew_gap(1'b0), .renew_entry(newest),
-    .renew_pos(seq - 11'd1), .mark_set(1'b0), .mark_clr(1'b0), .mark_t(26'd0), .jump(1'b0), .j_mark(75'd0), .mark());
+    .renew_pos(seq - 11'd1), .mark_set(1'b0), .mark_clr(1'b0), .mark_t(26'd0), .mark_old(1'b0), .jump(1'b0), .j_mark(75'd0), .mark());
   integer i, reads = 0, clocks = 0, errors = 0;
   reg [21:0] t0;
   always @(posedge clk) if (gnt[0]) reads = reads + 1;

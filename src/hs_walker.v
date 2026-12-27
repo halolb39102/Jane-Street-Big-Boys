@@ -56,7 +56,7 @@ module hs_walker (
 
     // S3: commands
     input  wire        take,        // WAIT: move to next. Only after n_ok in S2
-    input  wire        recentre,    // STEP trk: T is now t_new, which may lie before cur
+    input  wire        recentre,    // T is now t_new. After a STEP with trk it may lie before cur
     input  wire [21:0] t_new,
     input  wire        renew,       // new place = the entry that S2 saw as the newest. t_new = the thread's new T
     input  wire        renew_gap,   // sync: 1. start and LOST: 0
@@ -65,6 +65,7 @@ module hs_walker (
     input  wire        mark_set,    // save this place, together with T
     input  wire        mark_clr,    // start: no mark
     input  wire [25:0] mark_t,
+    input  wire        mark_old,    // mark_t is more than 2^20 clocks ago. The core knows it even when 22 bits do not
     input  wire        jump,        // back: go to the mark on j_mark, which is this or another walker's mark output
     input  wire [74:0] j_mark,
     output wire [74:0] mark         // {dead, trk_dead, trk_known, trk_gap, trk_old, trk_pos, trk_time, pos, T}
@@ -119,7 +120,9 @@ module hs_walker (
   wire advance = walk || take;
 
   wire [21:0] back_by  = t_new - cur[31:10];
-  wire        retreat  = recentre && back_by[21];  // T moved to before cur: go back to the TRK entry
+  // T moved to before cur: go back to the TRK entry. Without cur_v, cur is still the entry from before a jump, and says
+  // nothing. T can only have moved forward then, because a STEP with trk was settled.
+  wire        retreat  = recentre && cur_v && back_by[21];
   wire        leave    = jump || renew || retreat;
 
   wire        trk_change = |((wires ^ n_wires) & trk);
@@ -251,7 +254,7 @@ module hs_walker (
       m_dead <= 1'b1;
       m_t    <= 26'd0;
     end else if (mark_set) begin
-      m_dead     <= over || hit_cur;
+      m_dead     <= over || hit_cur || mark_old;
       m_trk_dead <= trk_dead || hit_trk;
       m_known    <= trk_known;
       m_gap      <= trk_gap;

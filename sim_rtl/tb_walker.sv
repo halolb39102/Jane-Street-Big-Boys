@@ -40,7 +40,7 @@ module tb_walker;
       .ask(ask[g]), .q(q[g]), .settled(settled[g]), .wires(wires[g]), .covers(covers[g]), .n_ok(n_ok[g]), .n_time(n_time[g]),
       .n_wires(n_wires[g]), .over(over[g]), .trk_known(trk_known[g]), .trk_gap(trk_gap[g]), .trk_old(trk_old[g]),
       .trk_time(trk_time[g]), .take(take[g]), .recentre(recentre[g]), .t_new, .renew(renew[g]), .renew_gap, .renew_entry,
-      .renew_pos, .mark_set(mark_set[g]), .mark_clr(mark_clr[g]), .mark_t, .jump(jump[g]), .j_mark(mk[jfrom]), .mark(mk[g]));
+      .renew_pos, .mark_set(mark_set[g]), .mark_clr(mark_clr[g]), .mark_t, .mark_old(1'b0), .jump(jump[g]), .j_mark(mk[jfrom]), .mark(mk[g]));
   end endgenerate
 
   int part = 0;
