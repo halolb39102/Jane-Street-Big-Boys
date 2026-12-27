@@ -4,7 +4,7 @@
 # Every run has its own folder, so several can run at the same time.
 set -u
 cd "$(dirname "$0")"
-mkdir -p build; D=$(mktemp -d build/mut.XXXXXX); trap 'rm -rf "$D"' EXIT; cp ../src/*.v "$D"/
+mkdir -p build; D=$(mktemp -d build/mut.XXXXXX); trap 'make -s S=$D B=$D/b clean; rm -rf "$D"' EXIT; cp ../src/*.v "$D"/
 python3 - "$D/$2" "$3" "$4" <<'P' || exit 2
 import sys
 f, a, b = sys.argv[1:]

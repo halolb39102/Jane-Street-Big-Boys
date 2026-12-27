@@ -9,7 +9,7 @@ module tb_log;
   wire [21:0] now, horizon;
   wire logdrop, wr_valid, mem_en, mem_we;
   wire [10:0] seq;
-  wire [31:0] wr_data, mem_din, dout;
+  wire [31:0] wr_data, newest, mem_din, dout;
   reg  [3:0]  rd_req = 0;
   reg  [39:0] rd_addr = 0;
   wire [3:0]  rd_gnt, rd_valid;
@@ -73,6 +73,7 @@ module tb_log;
       H = cyc - ((cyc[21:0] - horizon) & 22'h3FFFFF);
       while (vis < ntrue && tt[vis] <= H) vis = vis + 1;
       if (seq !== nwr[10:0]) fail("seq");
+      if (nwr > 0 && newest !== tr[nwr-1]) fail("newest");
       if (vis > nwr) fail("H is too high: a change is not in the memory yet");
       if (!freeze && !frz_d && nwr < ntrue && tt[nwr] == H + 1) tight = tight + 1;
       if (wr_valid) begin

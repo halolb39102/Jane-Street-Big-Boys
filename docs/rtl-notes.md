@@ -264,7 +264,7 @@ What other blocks must know. The document does not say these things, so tell me 
 
 ### Y3: the log
 
-- **H = NOW - 4, so L = 4. MEASURED** in `sim_rtl/tb_log.v`: over 2.29 million clocks no change at or before H was missing from the memory, and a change at H + 1 was missing 210,226 times. L = 3 would be wrong.
+- **H = NOW - 4, so L = 4. MEASURED** in `sim_rtl/tb_log.v`: over 2.29 million clocks no change at or before H was missing from the memory, and a change at H + 1 was missing 209,738 times. L = 3 would be wrong.
 - **LOGDROP cannot come from the burst FIFO.** It gets at most one entry per clock and gives one away in every clock in which it is not empty, because writes win over reads. MEASURED: it never held more than 1. It has 8 places as planned. `FIFO_LOG2 = 1` would save 192 flip-flops (ESTIMATE, 6 x 32), a candidate for Y10.
 - The first entry is written in the fourth clock after reset, with NOW = 0 as its time. The host needs far longer than that to start a thread.
 - `hs_log` drives the memory's port but does not contain the memory. The host's access to log memory and replay mode are not built yet. They come with Y8 and Y11.
@@ -272,7 +272,44 @@ What other blocks must know. The document does not say these things, so tell me 
 
 **Q17, for the team: what happens when a freeze ends?** interfaces.md does not say that it can end, or how. Example: freeze at NOW = 1000, end at NOW = 9000. W0 was high for clocks 3000 to 5000. Nothing in the log shows it, and a thread that samples at T = 4000 reads a wrong 0 with no flag of its own. What I built: the log writes an entry with the pins as they are at the end, goes on, and raises LOGDROP, because changes may be missing. It never happens unless the host clears the freeze. If the freeze should last until reset, one line changes. To settle before Y8. LOGDROP is also a fault, so with "freeze on any fault" switched on the log freezes again at once: the host must switch that off first.
 
+### Y4: the walker
+
+What the core (Y5, Y6) must do:
+- **S2 asks, S3 commands.** In S2 the core gives `q`, the time it wants to read, and `ask`, for every instruction whose T moves. The walker then goes there by itself, also while the instruction waits. **A WAIT must not set `ask`**: its search goes past T, and `q` = T + timeout is only a question (`covers`).
+- `settled` = the wires at `q` are final. `n_ok` = `next` is the next entry after T, or after the last `take`. A WAIT needs no horizon compare for its event: an entry that can be seen is always at or before H. A timeout needs `covers`, or a `next` later than T + timeout.
+- `renew` (start, LOST, a `sync` that repairs) takes the entry and number that S2 read from `hs_log`. S3 must not read them again: a newer entry may have arrived in between, and then T and the place would not match.
+- `back` reads the time of the mark in S3, on the same clock as the walker reads the rest. In S2 it may still see the old mark if the other thread is just setting a new one.
+- AGE and GAP are 65,535 if `!trk_known` or `trk_old`, or if the difference is above 16 bits. `trk_gap` means that reading them raises LOST.
+- "Too old" and the limit of 2^19 ahead are the core's work. The walker's comparisons are only right inside those limits.
+
+**What it costs, MEASURED** in `sim_rtl/tb_walk50.v`: after one question the walker crosses 50 edges with 49 reads in 148 clocks and uses no turn of the core. An entry caught on edge t is visible to the core in clock period t + 4, with no read.
+
+**A STEP that crosses an edge needs two turns, not one** (ESTIMATE, from the design: the core has not been built). The first turn tells the walker where to go, and the entry after the edge comes 3 clocks later. A STEP that crosses nothing needs one. This only costs time, but it is time that the model does not count. Example: the Manchester loop needs 12 clocks per bit in the model, and about 14 here if every second bit has an edge between two samples. The log then fills sooner. A third entry per walker would bring it back to one turn, for about 130 flip-flops in all. Decide after Y6 has measured it.
+
+**Trap C is real.** In the bench, 1,442 of 19,852 re-centres (parts 0 to 3 and 5) moved T back over an entry. The walker then reads the TRK entry again.
+
+**Q18, for the team: does a mark grow old while the log is frozen?** isa.md exempts a thread's T from the age limit while the log is frozen or in replay, but says nothing about marks. Example: mark at 900, freeze at 1000, `back` at NOW = 2,000,000. The entry is still there. I propose the same exemption for marks. In replay it must be so, because NOW has nothing to do with the recorded times. The input `no_age` of the walker does it, and nothing drives it yet.
+
+**Q19, for the team: which TRK wires count after `back n` to a mark in the future?** The mark carries the last TRK change at the place where the walker stood. If the marked T was ahead of that place, the jumping thread walks the rest with its own TRK wires. So AGE can depend on how far the other walker had come. `back n` already counts as breaking the promise, so I propose to leave it and say so in isa.md.
+
+**LOST after `back` to a mark that was set far ahead.** The mark keeps the place from the moment it was set (trap D). If 1,024 entries arrive before its T, the place is gone, although the entry that covers T is still there. isa.md allows LOST to come early "a few entries". Here it can be up to about 1,000. Marks about 40 clocks ahead, as in `spi_ctrl.hs`, lose at most about 40.
+
+### Size so far
+
+MEASURED with Yosys 0.72+141, typical library for area, each block alone, before layout. No latches, `check -assert` clean.
+
+| Block | Cells | Flip-flops | mm², one | In the chip | mm² |
+|---|---|---|---|---|---|
+| `hs_walker` with its mark | 1,627 | 214 | 0.0243 | 4 | 0.097 |
+| `hs_actq` | 526 | 143 | 0.0126 | 4 | 0.050 |
+| `hs_log` | 1,783 | 412 | 0.0328 | 1 | 0.033 |
+| `hs_pads` | 612 | 20 | 0.0065 | 1 | 0.007 |
+| Sum | | | | | **0.187** |
+
+The sketch had 0.266 mm² for all logic. The core, the host link and eight byte FIFOs are still to come, so the total will be above the sketch. The limit is 0.45. Timing was not measured.
+
 ## Not checked
 
-- Nothing was simulated or synthesized. The latency table needs the measurement in Y6, and the flip-flop counts need Y10.
+- Sections 1 to 6 were written before any RTL. The latency table still needs the measurement in Y6, and the flip-flop counts of the core and host need Y10.
+- No timing of any block. No gate-level simulation. `NT = 2` of `hs_log` was never run.
 - Whether the model already behaves in one of these ways. Kaan has to answer that for each question, without reading `src/`.

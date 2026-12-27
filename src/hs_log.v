@@ -44,6 +44,7 @@ module hs_log #(
     output wire             wr_valid,
     output reg  [10:0]      seq,
     output wire [31:0]      wr_data,   // {time, pins}
+    output reg  [31:0]      newest,    // the last entry that was written. Its number is seq - 1
 
     // Read port. A request with rd_gnt = 1 has its data on the memory's dout in the next clock, with rd_valid.
     input  wire [NT-1:0]    rd_req,
@@ -81,6 +82,7 @@ module hs_log #(
       horizon     <= 22'h3FFFFC;                 // now - 4
       logdrop     <= 1'b0;
       seq         <= 11'd0;
+      newest      <= 32'h0000_03FF;
     end else begin
       now      <= now + 22'd1;
       s1       <= pads;
@@ -99,7 +101,10 @@ module hs_log #(
         if (freeze) force_entry <= 1'b1;
       end
       logdrop <= (push && full) || (frozen_d && !freeze);
-      if (wr_valid) seq <= seq + 11'd1;
+      if (wr_valid) begin
+        seq    <= seq + 11'd1;
+        newest <= wr_data;
+      end
     end
 
   hs_fifo #(.W(32), .LOG2(FIFO_LOG2)) burst (
