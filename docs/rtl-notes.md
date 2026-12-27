@@ -321,6 +321,39 @@ Prompt Y5 lists the trace test with random `stall_req`. The bench also starts on
 - **Q18 is still open.** Built as isa.md stands: a mark older than 2^20 clocks is LOST also while the log is frozen.
 - **Q22. LOST can come early in one more case.** A thread sleeps more than 2^20 clocks, uses no `sync`, moves T back near NOW with `adv`, and sets a mark. The mark is young, but `back` raises LOST. Exact would cost more state, and a wrong guess the other way would be silent.
 
+### Y6: STEP and WAIT
+
+**Reaction time, MEASURED** in `sim_rtl/tb_core.sv` part 11, at the pads, with `wait rise W0` and `step adv=N a=W1:1`:
+
+| Turn of the thread | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| Smallest N that is never LATE | 12 | 11 | 14 | 13 |
+
+**The smallest safe N is 14 (MEASURED)**, as budgeted in section 6. The programs assume 18. It is also 14 in 400 runs with other pads changing every 6 clocks on average.
+
+**How a WAIT gets past entries that do not matter.** Option A, one entry per turn, costs nothing, but handles only one entry per 4 clocks. Option B lets the walker skip entries that change no listed wire. B is built: 6 flip-flops per thread. After the first turn at T the walker "hunts" alone, up to the end of the timeout. Without a timeout it compares no times, because a WAIT may last longer than 22 bits can tell.
+
+**How busy the rest of the bus may be, MEASURED** over 23,000 clocks. "n of 8" means that other pads change in n of 8 clocks:
+
+| Threads that wait | no LOST up to | LOST from |
+|---|---|---|
+| 1 | 3 of 8 | 4 of 8 |
+| 3 | 2 of 8 | 3 of 8 |
+
+LOST was always raised when the walker could not keep up, and no wrong event was seen. Our SPI controller at 7.5 MHz makes about 1.5 of 8 on average (ESTIMATE: 24 entries per byte in about 130 clocks). Every walker reads every entry for itself, so the read port is the limit. For this the walker now asks for the entry after next in the clock in which it moves: 50 edges take 99 clocks, not 148. That path (time comparison, arbiter, SRAM address) is new and long. Look at it in Y10.
+
+**Turns per STEP, MEASURED**, when a thread works through old entries: 1.0 without edges, 1.5 with an edge in every second STEP, 2.0 with an edge in every STEP. A third entry per walker would make it 1.0, for about 130 flip-flops. Not built: the 3 Mbaud UART and SPI at 7.5 MHz work without it.
+
+**What the text does not say, as built:**
+- An action of a thread that is too old, or that raises LOST, or that comes with `trk`, is queued with the time `now`. All of these are late anyway, and the real time could look like the future.
+- A bit that leaves OSR is replaced by 0.
+
+**Known deviation, Q23. A very old event does not count as too old.** Example: a thread sleeps in a `pull` for 5,000,000 clocks and does not `sync`. Its WAIT then finds an edge that is 4,900,000 clocks old and still in the log. isa.md ends "too old" at the event and checks again on the next turn. By then the 22-bit age reads 705,696, so the thread counts as young. A STEP that samples there should raise LOST. The RTL returns the wire at T instead, which is still in the log. A drive in that state can be on time by accident instead of LATE, if the age is just around 2^22 clocks. It needs more than 70 ms without a `sync`. An exact answer needs about 60 more flip-flops (ESTIMATE, 7 more bits for T and for the walker's place in each thread). Is the rule in isa.md worth it, or should isa.md exempt this case? The bench counts these turns and prints them.
+
+**Q24, for the team: does an escape end "too old" like an event does?** isa.md names only the event. The escape also sets T to the time of its entry, so I treat it the same.
+
+**Checked with a stand-in:** `push`, `pull` and `irq` are Y7. For the real programs the bench replaces these words with a nop and does their work. A `pull` never has to wait there.
+
 ### Size so far
 
 MEASURED with Yosys 0.72+141, typical library for area, each block alone, before layout. No latches, `check -assert` clean.
@@ -331,15 +364,16 @@ MEASURED with Yosys 0.72+141, typical library for area, each block alone, before
 | `hs_actq` | 526 | 143 | 0.0126 | 4 | 0.050 |
 | `hs_log` | 1,783 | 412 | 0.0328 | 1 | 0.033 |
 | `hs_pads` | 612 | 20 | 0.0065 | 1 | 0.007 |
-| `hs_core` after Y5, with its 4 walkers | 10,606 | 1,618 | 0.1715 | 1 | 0.171 |
-| Sum, walkers counted once | | | | | **0.261** |
+| `hs_core` after Y6, with its 4 walkers and 4 queues | 16,395 | 2,473 | 0.2647 | 1 | 0.265 |
+| Sum: core, log, pads | | | | | **0.305** |
 
-`hs_core` with two threads: 6,532 cells, 924 flip-flops, 0.101 mm².
+`hs_core` with two threads: 10,126 cells, 1,379 flip-flops, 0.157 mm². After Y5, without STEP, WAIT and the queues, it was 0.171 mm² with four threads.
+The rows of the walker and the queue were measured in Y4 and are inside the core's number.
 
-The sketch had 0.266 mm² for all logic. STEP, WAIT, IO, the host link and eight byte FIFOs are still to come, so the total will be above the sketch. The limit is 0.45. Timing was not measured.
+The sketch had 0.266 mm² for all logic. **The core, log and pads alone are above that now.** IO, the host link and eight byte FIFOs are still to come. The limit is 0.45. Timing was not measured.
 
 ## Not checked
 
-- Sections 1 to 6 were written before any RTL. The latency table still needs the measurement in Y6, and the flip-flop counts of the core and host need Y10.
+- Sections 1 to 6 were written before any RTL. The latency table was confirmed in Y6. The flip-flop counts of the host need Y10.
 - No timing of any block. No gate-level simulation. `NT = 2` runs the programs and illegal words of the core bench, but not the long sleeps.
 - Whether the model already behaves in one of these ways. Kaan has to answer that for each question, without reading `src/`.

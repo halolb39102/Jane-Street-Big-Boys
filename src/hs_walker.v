@@ -8,7 +8,12 @@
  * The core talks to it in two stages (docs/rtl-notes.md, section 2):
  *   S2 asks: q is the time it wants to read. settled, wires, n_* and mark answer in the same clock. With ask, q becomes
  *      the target, so that the walker goes there even if the instruction has to wait and try again.
- *   S3 commands, at most one of: take, recentre, renew, jump. mark_set may come with none of them.
+ *   S3 commands, at most one of: recentre, renew, jump. take may come alone, with recentre, or with hunt_set.
+ *
+ * Hunting is how a WAIT gets past entries that do not matter to it. After hunt_set the walker walks on by itself as long
+ * as next changes none of the wires in hunt_mask, and stops before the first entry that does, or that is later than the
+ * target (the end of the timeout). Without a timeout nothing is compared with a time: the WAIT may last longer than 22
+ * bits can tell. recentre, renew and jump end the hunt.
  *
  * Why settled is never a guess. Entries are in order and have no holes. If next is known and later than q, nothing can
  * come in between. If there is no next (the walker is at the end), the log must be complete through q: H >= q. An entry
@@ -45,7 +50,8 @@ module hs_walker (
     output wire        settled,     // wires and trk_* below are final for time q
     output wire [3:0]  wires,       // the thread's wires at cur
     output wire        covers,      // no entry in the log after cur and through q, and there will be none (for timeouts)
-    output wire        n_ok,        // next is the first entry after the target time, or after the last take
+    output wire        n_ok,        // next is the first entry after the target time. While hunting: next is known
+    output wire        at_last,     // cur is the last entry of the log
     output wire [21:0] n_time,
     output wire [3:0]  n_wires,
     output reg         over,        // overtaken: the entry of this place is overwritten. Nothing is settled any more
@@ -55,8 +61,12 @@ module hs_walker (
     output reg  [21:0] trk_time,
 
     // S3: commands
-    input  wire        take,        // WAIT: move to next. Only after n_ok in S2
-    input  wire        recentre,    // T is now t_new. After a STEP with trk it may lie before cur
+    input  wire        take,        // WAIT: move to next, which S2 has seen and which is in hunt_mask
+    input  wire        hunt_set,    // WAIT: skip what is not in the mask. t_new = the last time that matters
+    input  wire        hunt_free,   // there is no such time
+    input  wire [3:0]  hunt_mask,
+    input  wire        recentre,    // T is now t_new
+    input  wire        may_retreat, // it comes from a STEP with trk, so it may lie before cur
     input  wire [21:0] t_new,
     input  wire        renew,       // new place = the entry that S2 saw as the newest. t_new = the thread's new T
     input  wire        renew_gap,   // sync: 1. start and LOST: 0
@@ -86,6 +96,8 @@ module hs_walker (
   reg        get_cur, get_next;     // the data on rd_data in this clock is for cur or next
   reg [10:0] trk_pos;               // entry of the last TRK change
   reg        trk_dead;              // that entry is overwritten
+  reg        hunt, h_free;
+  reg [3:0]  h_mask;
 
   reg        m_dead, m_trk_dead, m_known, m_gap, m_old;
   reg [10:0] m_pos, m_trk_pos;
@@ -113,16 +125,18 @@ module hs_walker (
   assign n_time  = next[31:10];
   assign covers  = cur_v && !over && (next_v ? next_q[21] : (at_end && !h_q[21]));
   assign settled = covers;
-  assign n_ok    = cur_v && next_v && !over && next_tgt[21];
+  assign n_ok    = cur_v && next_v && !over && (hunt || next_tgt[21]);
+  assign at_last = cur_v && !next_v && !over && at_end;
 
   // ------------------------------------------------------------------ moves
-  wire walk    = cur_v && next_v && !over && !next_tgt[21];
+  wire matters = |((wires ^ n_wires) & h_mask);
+  wire walk    = cur_v && next_v && !over && (hunt ? !matters && (h_free || !next_tgt[21]) : !next_tgt[21]);
   wire advance = walk || take;
 
   wire [21:0] back_by  = t_new - cur[31:10];
-  // T moved to before cur: go back to the TRK entry. Without cur_v, cur is still the entry from before a jump, and says
-  // nothing. T can only have moved forward then, because a STEP with trk was settled.
-  wire        retreat  = recentre && cur_v && back_by[21];
+  // T moved to before cur: go back to the TRK entry. Only a STEP with trk can do that. For the others the comparison may
+  // be wrong: cur can be the entry from before a jump, or too old for 22 bits when the log is frozen.
+  wire        retreat  = recentre && may_retreat && cur_v && back_by[21];
   wire        leave    = jump || renew || retreat;
 
   wire        trk_change = |((wires ^ n_wires) & trk);
@@ -131,8 +145,11 @@ module hs_walker (
   // cur first, then next. A read that is on its way is not asked for again.
   wire want_cur  = !cur_v && !get_cur;
   wire want_next = !next_v && !get_next && !at_end;
-  assign rd_req  = !over && (want_cur || want_next);
-  assign rd_addr = want_cur ? pos[9:0] : pos1[9:0];
+  // When next moves into cur, the entry after it is asked for in the same clock. That makes 2 clocks per entry, not 3.
+  wire [10:0] pos2       = pos + 11'd2;
+  wire        want_after = walk && (pos2 != seq);
+  assign rd_req  = !over && (want_cur || want_next || want_after);
+  assign rd_addr = want_cur ? pos[9:0] : want_after ? pos2[9:0] : pos1[9:0];
 
   wire j_dead, j_trk_dead, j_known, j_gap, j_old;
   wire [10:0] j_trk_pos, j_pos;
@@ -157,6 +174,9 @@ module hs_walker (
       trk_dead  <= 1'b0;
       trk_time  <= 22'd0;
       trk_pos   <= 11'd0;
+      hunt      <= 1'b0;
+      h_free    <= 1'b0;
+      h_mask    <= 4'd0;
     end else begin
       if (ask) target <= q;
 
@@ -179,7 +199,7 @@ module hs_walker (
       if (advance) begin
         cur <= next;
         pos <= pos1;
-        if (wr_valid && seq == pos + 11'd2) next <= wr_data;    // the entry after next is being written right now
+        if (wr_valid && seq == pos2) next <= wr_data;    // the entry after next is being written right now
         else next_v <= 1'b0;
         if (trk_change) begin
           trk_time  <= next[31:10];
@@ -198,7 +218,12 @@ module hs_walker (
         if (hit_trk) trk_dead <= 1'b1;
       end
 
-      if (recentre || renew) target <= t_new;
+      if (recentre || renew || hunt_set) target <= t_new;
+      if (hunt_set) begin
+        hunt   <= 1'b1;
+        h_free <= hunt_free;
+        h_mask <= hunt_mask;
+      end else if (recentre || renew || jump) hunt <= 1'b0;
       if (retreat) begin
         pos    <= trk_pos;
         over   <= trk_dead || hit_trk;

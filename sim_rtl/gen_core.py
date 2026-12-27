@@ -5,7 +5,8 @@ Two layers:
   1. Numbers worked out by hand: HAND, ALU_HAND and JUMPS below. They check the small reference (class Ref) first, and
      then, through the trace, the RTL.
   2. Sweeps and random programs, where Ref gives the expected trace.
-One file per case. Lines: P address word | M thread map trk start | W time pins | E thread pc ir T X Y OSR ISR CRC CNT PER flags
+One file per case. Lines: P address word | M thread map trk start od poly | W time pins
+  E thread pc ir T X Y OSR ISR CRC CNT PER flags | A thread time act    an action that must go into the queue. time -1: late anyway
 """
 import importlib.util, pathlib, random, sys
 HERE = pathlib.Path(__file__).resolve().parent
@@ -21,8 +22,10 @@ def poke(field, value):
     return f".word {6 << 29 | FIELDS[field] << 22 | value}"
 
 # --------------------------------------------------------------------------- reference, from docs/isa.md
+class Hang(Exception): pass
 class Ref:
-    def __init__(s, words, start, mp, trk, wave):
+    def __init__(s, words, start, mp, trk, wave, od=0, poly=0):
+        s.od, s.poly, s.acts, s.drv, s.ever = od, poly, [], [1] * 4, [0] * 4
         s.w, s.pc, s.map, s.trk, s.wave = words, start, mp, trk, wave
         s.T = (S + 16) * 16     # sixteenths, never wraps here
         s.r = dict(X=0, Y=0, OSR=0, CNT=0, CRC=0, PER=0, PERF=0, GAP=65535, ISR=0)
@@ -31,17 +34,97 @@ class Ref:
         s.place = max(t for t, _ in wave if t <= S - 4)     # newest entry when the start came
     def wires(s, pins): return [1 if (m := s.map >> 4*k & 15) > 9 else pins >> m & 1 for k in range(4)]
     def at(s): return s.wires([p for t, p in s.wave if t <= s.T >> 4][-1])
-    def age(s):
+    def edge(s, limit):          # the last TRK change at or before limit
         last = None
         for (t0, p0), (t1, p1) in zip(s.wave, s.wave[1:]):
-            if s.place < t1 <= s.T >> 4 and any(a != b and s.trk >> k & 1
+            if s.place < t1 <= limit and any(a != b and s.trk >> k & 1
                                                 for k, (a, b) in enumerate(zip(s.wires(p0), s.wires(p1)))): last = t1
+        return last
+    def age(s):
+        last = s.edge(s.T >> 4)
         return 65535 if last is None else min(65535, (s.T >> 4) - last)
+    def take_bit(s, bit, lsb):
+        s.r['ISR'] = s.r['ISR'] >> 1 | bit << 15 if lsb else s.r['ISR'] << 1 & 65535 | bit
+        s.f['LIN'] = bit
+    def feed(s, bit):
+        c = s.r['CRC']
+        s.r['CRC'] = c << 1 & 65535 ^ (s.poly if c >> 15 ^ bit else 0)
+        n, v = s.f['RUN'] & 7, s.f['RUN'] >> 3
+        s.f['RUN'] = bit << 3 | (min(7, n + 1) if n and v == bit else 1)
+    def do_step(s, w):
+        r, lsb = s.r, w & 1
+        per = r['PER'] << 4 | r['PERF']
+        s.T += [0, per, per >> 1, (w >> 6 & 63) << 4][w >> 12 & 3]
+        A, wa, B, wb = w >> 26 & 7, w >> 24 & 3, w >> 21 & 7, w >> 19 & 3
+        obit, cbit, osr_used = (r['OSR'] & 1 if lsb else r['OSR'] >> 15), r['CRC'] >> 15, False
+        def level(code, wire, a):            # None: nothing, 'z': released
+            return {0: None, 1: 0, 2: 1, 3: 'z', 4: obit, 5: None if a is None else 0 if a == 'z' else 1 - a,
+                    6: s.drv[wire] if obit else 1 - s.drv[wire], 7: cbit}[code]
+        la = level(A, wa, None); lb = level(B, wb, la)
+        act = 0
+        for lv, wire, sh in ((la, wa, 0), (lb, wb, 5)):
+            act |= wire << sh
+            if lv is not None:
+                driven = lv != 'z' and not (lv == 1 and s.od >> wire & 1)
+                act |= (16 | driven << 3 | (1 if lv == 'z' else lv) << 2) << sh
+        if la is not None or lb is not None: s.acts.append((-1 if w >> 14 & 1 else s.T >> 4 & (1 << 22) - 1, act))
+        for lv, wire in ((la, wa), (lb, wb)):
+            if lv is not None: s.drv[wire], s.ever[wire] = 1 if lv == 'z' else lv, 1
+        fed = None
+        if 7 in (A, B): fed = cbit
+        if {4, 6} & {A, B}:
+            fed = obit
+            r['OSR'] = r['OSR'] >> 1 if lsb else r['OSR'] << 1 & 65535
+        if w >> 18 & 1:
+            k = w >> 16 & 3; fed = s.at()[k]
+            s.take_bit(fed, lsb); s.f['MIS'] = int(s.ever[k] and fed != s.drv[k])
+        if w >> 15 & 1 and fed is not None: s.feed(fed)
+        if w >> 14 & 1:
+            e = s.edge(s.T >> 4)
+            if e is not None and s.T - e * 16 < per: s.T = e * 16 + (per >> 1)
+        if w >> 5 & 1:
+            r['CNT'] = r['CNT'] - 1 & 255
+            if r['CNT']: return s.pc - (w >> 1 & 15) & 511
+        return s.pc + 1 & 511
+    def do_wait(s, w):                       # None: it never ends
+        W, mode, r = w >> 25 & 15, w >> 22 & 7, s.r
+        m = w >> 9 & 15
+        esc = m if w >> 16 & 1 else 0
+        tmo = 0 if w >> 16 & 1 else m << 2 * (w >> 13 & 7)
+        good = lambda p: all(p[k] == (mode == 3) for k in range(4) if W >> k & 1)
+        def sample(p):
+            if w >> 21 & 1:
+                k = w >> 19 & 3
+                s.take_bit(p[k], w >> 17 & 1); s.f['MIS'] = int(s.ever[k] and p[k] != s.drv[k])
+                if w >> 18 & 1: s.feed(p[k])
+        nxt = s.pc + 1 & 511
+        if mode > 2 and good(s.at()):
+            s.f['EV'] = s.f['TO'] = 0; sample(s.at()); return nxt
+        for (_, p0), (t, p1) in zip(s.wave, s.wave[1:]):
+            if t <= s.T >> 4: continue
+            if tmo and t > (s.T >> 4) + tmo: break
+            a, b = s.wires(p0), s.wires(p1)
+            ch = [k for k in range(4) if a[k] != b[k]]
+            out = any(esc >> k & 1 for k in ch)
+            hit = good(b) if mode > 2 else any(W >> k & 1 and (mode == 0 or b[k] == (mode == 1)) for k in ch)
+            if out or hit:
+                e = s.edge(t - 1)
+                r['GAP'] = 65535 if e is None else min(65535, t - e)
+                s.T = t * 16; s.f['EV'] = sum(1 << k for k in ch); s.f['TO'] = 0
+                if out: return w & 511
+                sample(b); return nxt
+        if not tmo: return None
+        s.T += tmo * 16; s.f['TO'] = 1
+        return w & 511
     def src(s, code): return s.age() if code == 7 else s.r[list(isa.REG)[code]]
     def step(s):
         w, pc, r = s.w[s.pc], s.pc, s.r
         g, fn, nxt, go = w >> 29, w >> 26 & 7, pc + 1 & 511, True
-        if g == 2:
+        if g == 0: nxt = s.do_step(w)
+        elif g == 1:
+            nxt = s.do_wait(w)
+            if nxt is None: raise Hang
+        elif g == 2:
             c, n = w >> 24 & 31, w >> 15 & 255
             if c == 2: r['CNT'] = r['CNT'] - 1 & 255
             t = [lambda: 1, lambda: r['CNT'] == 0, lambda: r['CNT'] != 0, lambda: r['X'] == 0, lambda: r['Y'] == 0,
@@ -90,7 +173,7 @@ def wave_random(n, gap, span_start=S - 40):
         t += rnd.randint(1, gap)
         q = p ^ (1 << rnd.randrange(10) if rnd.random() < .8 else rnd.randrange(1, 1024)); w.append((t, q)); p = q
     return w
-def case(texts, wave, maps=None, trks=None, limit=30000):
+def case(texts, wave, maps=None, trks=None, limit=30000, ods=None, polys=None):
     """texts: up to 4 programs, one per thread, 128 words each"""
     global ncase, nins
     f, refs = [], []
@@ -102,11 +185,14 @@ def case(texts, wave, maps=None, trks=None, limit=30000):
     for a, w in sorted(image.items()): f.append(f"P {a:x} {w:x}")
     for i, a in enumerate(asm):
         mp = maps[i] if maps else 0x3210; tk = trks[i] if trks else 1
-        f.append(f"M {i} {mp:x} {tk:x} {128*i:x}")
-        ref = Ref(image, 128 * i, mp, tk, wave); refs.append(ref)
-        out = ref.run()
+        od, poly = ods[i] if ods else 0, polys[i] if polys else 0
+        f.append(f"M {i} {mp:x} {tk:x} {128*i:x} {od:x} {poly:x}")
+        ref = Ref(image, 128 * i, mp, tk, wave, od, poly); refs.append(ref)
+        try: out = ref.run()
+        except Hang: return None
         if out is None or ref.T > (S + limit) * 16: return None
         for o in out: f.append(f"E {i} " + " ".join(f"{v:x}" for v in o))
+        for t, act in ref.acts: f.append(f"A {i} {t & 0xFFFFFFFF:x} {act:x}")
         nins += len(out)
     for t, p in wave: f.append(f"W {t:x} {p:x}")
     (OUT / f"case{ncase}.txt").write_text("\n".join(f) + "\n"); ncase += 1
@@ -162,20 +248,73 @@ HAND = """
  halt
 no: mov OSR, 0xDEAD
 """
-def check_hand():
-    asm, refs = case([HAND], HAND_WAVE, [0xF210], [1])
+# STEP and WAIT. W0 = P0 (TRK), W1 = P1, W2 = P2, W3 = P3 (open drain). POLY = 0x8005. Edges, as values of T:
+#   10 W0 falls   20 W1 falls   40 W0 rises   50 W0 and W2 fall together   70 W2 rises   100 W1 rises
+HAND2_WAVE = [(S - 200, 0x3FF)] + [(S + 16 + t, p) for t, p in ((10, 0x3FE), (20, 0x3FC), (40, 0x3FD), (50, 0x3F8), (70, 0x3FC), (100, 0x3FE))]
+HAND2 = """
+ wait fall W0 in=W1 lsb      ;= T=10 EV=1 TO=0 ISR=32768 LIN=1 MIS=0
+ mov X, GAP                  ;= X=65535      no TRK change before this one
+ wait any W1 tmo=10 -> no    ;= T=20 EV=2 TO=0      an event exactly at T + timeout counts
+ mov X, GAP                  ;= X=10
+ wait rise W0 tmo=12 -> l1   ;= T=32 EV=2 TO=1      EV stays
+ mov OSR, 0xDEAD
+l1: wait high W0 W2          ;= T=40 EV=1 TO=0
+ mov X, GAP                  ;= X=30
+ wait high W0 in=W1          ;= T=40 EV=0 ISR=0 LIN=0       true at once
+ wait fall W0 in=W2 esc=W2 -> l2 ;= T=50 EV=5 ISR=0 TO=0    same entry: the escape wins, nothing is sampled
+ mov OSR, 0xDEAD
+l2: mov X, GAP               ;= X=10
+ mov PER, 8
+ mov PERF, 5
+ step adv=per                ;= T=58.3125
+ wait low W0 tmo=1 -> no     ;= T=58.3125 EV=0 TO=0         true at once: the sixteenths stay
+ step adv=half               ;= T=62.4375    133 / 2 = 66 sixteenths
+ step adv=3 in=W2            ;= T=65.4375 LIN=0
+ mov CRC, 0xA000
+ step adv=5 in=W2 lsb chk    ;= T=70.4375 LIN=1 ISR=32768 CRC=16384   1 xor 1: only the shift
+ step chk in=W0              ;= CRC=32768 LIN=0 ISR=0        4000: top bit 0, bit 0
+ step chk in=W0              ;= CRC=32773    top bit 1, bit 0: 0 xor 8005
+ jmp !run 2 no
+ jmp run 10 no               ; those two were zeros
+ step trk                    ;= T=70.4375    AGE 20.4375 is not below 8.3125
+ mov PER, 21
+ step trk                    ;= T=60.625     50 + 341 / 2 sixteenths
+ step in=W2                  ;= T=60.625 LIN=0 MIS=0         back before the edge at 70, wire never driven
+ mov OSR, 0xA001
+ step adv=2 a=W1:bit         ;= OSR=16386 T=62.625
+ step a=W2:bit b=W0:inv lsb  ;= OSR=8193     bit 0, so W0 gets 1
+ step in=W0                  ;= LIN=0 MIS=1  the wire is low, this thread drove 1
+ step in=W2                  ;= LIN=0 MIS=0
+ step a=W2:nrzi              ;= OSR=16386    0 flips W2 from 0 to 1
+ step a=W2:nrzi              ;= OSR=32772    0 flips it back
+ step a=W2:nrzi b=W3:1       ;= OSR=8        1 keeps it. W3 is open drain
+ mov CRC, 0xA000
+ mov CNT, 3
+l4: step a=W1:crc chk loop=l4 ;              sends 1, 0, 1 and shifts
+ mov X, CRC                  ;= X=0 CNT=0
+ step a=W0:z b=W1:inv        ;               released counts as 1, so W1 goes low
+ step a=W0:- b=W1:inv        ;               nothing at all
+ wait any W1 tmo=12 -> l3    ;= T=74.625 TO=1
+l3: wait any W1 in=W1        ;= T=100 LIN=1 MIS=1
+ halt
+no: mov OSR, 0xDEAD
+"""
+# Actions, as (T, B, A). Each side is enable, driven, value, wire
+HAND2_ACTS = [(62, 0, 0b11101), (62, 0b11100, 0b11010), (62, 0, 0b11110), (62, 0, 0b11010), (62, 0b10111, 0b11010),
+              (62, 0, 0b11101), (62, 0, 0b11001), (62, 0, 0b11101), (62, 0b11001, 0b10100)]
+def check_hand(text, wave, **kw):
+    asm, refs = case([text], wave, **kw)
     ref, seen = refs[0], 0
     for (pc, w, T, X, Y, OSR, ISR, CRC, CNT, PER, fl) in ref.out:
         src = asm[0].entries[pc].source
         assert "0xDEAD" not in src, "hand program took a wrong jump"
-        have = dict(X=X, Y=Y, CNT=CNT, PER=PER >> 4, PERF=PER & 15, T=((T - (S + 16) * 16) % (1 << 26)) / 16)
+        have = dict(OSR=OSR, ISR=ISR, CRC=CRC, TO=fl >> 6, LIN=fl >> 5 & 1, MIS=fl >> 4 & 1, EV=fl & 15, X=X, Y=Y, CNT=CNT, PER=PER >> 4, PERF=PER & 15, T=((T - (S + 16) * 16) % (1 << 26)) / 16)
         for item in src.partition(";=")[2].split():
             if "=" in item and item.split("=")[0] in have:
                 k, v = item.split("=")
                 assert have[k] == float(v), f"by hand {src!r}, reference says {have}"
                 seen += 1
-    assert seen > 45, seen
-    return seen
+    return seen, ref
 
 # The edge is at T = 10. AGE stops at 65,535, also one clock later, where 16 bits would read 0.
 def check_age():
@@ -261,10 +400,27 @@ def sweep():
     for q in range(0, len(texts), 4): assert case(texts[q:q+4], wave_random(200, 12))
     return len(todo)
 
-def random_program():
+def raw_step(loop=None):             # any field, also what the assembler refuses
+    w = rnd.randrange(1 << 29) & ~(1 << 5)
+    a, wa, b, wb = w >> 26 & 7, w >> 24 & 3, w >> 21 & 7, w >> 19 & 3
+    if b == 6 and wa == wb and a: w &= ~(7 << 21)         # NRZI of a wire that A drives in the same STEP: not defined
+    if rnd.random() < .5: w &= ~(7 << 26 | 7 << 21)       # often no drive, because a drive with a sample is always late
+    elif rnd.random() < .7: w &= ~(1 << 18 | 1 << 14)
+    if loop is not None: w |= 1 << 5; w = w & ~30 | loop << 1
+    return w
+def raw_wait():                      # target 0, to be added
+    w = 1 << 29 | rnd.randrange(16) << 25 | rnd.randrange(5) << 22 | rnd.randrange(32) << 17
+    k = rnd.random()
+    if k < .7: return w | rnd.randrange(4) << 13 | rnd.randint(1, 15) << 9
+    if k < .85: return w | 1 << 16 | rnd.randrange(16) << 9 | rnd.randrange(8) << 13
+    return w
+def random_program(steps=False):
     lines = ["mark", f"mov PER,{rnd.randint(1, 40)}", f"mov PERF,{rnd.randrange(16)}"]
     def one(loop):
         k = rnd.randrange(20)
+        if steps and rnd.random() < .6:
+            if rnd.random() < .6: return [f".word {raw_step()}"]
+            return [("T", raw_wait())]
         d = rnd.choice([r for r in DST if r != "PER" and not (loop and r == "CNT")])
         if k < 7:
             src = rnd.choice(list(isa.REG)) if rnd.random() < .7 else str(rnd.choice(VALUES + [rnd.randrange(65536)]))
@@ -285,7 +441,10 @@ def random_program():
     for _ in range(38):
         if rnd.random() < .12:
             body = sum((one(True) for _ in range(rnd.randint(1, 5))), [])
-            body = ["adv 1.0625" if isinstance(b, tuple) else b for b in body]
+            body = [("adv 1.0625" if b[0] == "J" else f".word {b[1]}+NEXT") if isinstance(b, tuple) else b for b in body]
+            if steps:                                    # a STEP that loops, over itself or the whole body
+                n = min(15, len(body)) if rnd.random() < .7 else 0
+                units.append([f"mov CNT,{rnd.randint(1, 6)}", ("L", body), f".word {raw_step(n)}"]); continue
             units.append([f"mov CNT,{rnd.randint(1, 6)}", ("L", body), "jmp decnz LOOP"])
         else: units.append(one(False))
     n = len(units)
@@ -293,25 +452,47 @@ def random_program():
         lines.append(f"u{u}:")
         for item in unit:
             if isinstance(item, tuple) and item[0] == "J": lines.append(f"{item[1]} u{min(n, u + rnd.randint(1, 4))}")
-            elif isinstance(item, tuple): lines += [f"b{u}:"] + item[1]
+            elif isinstance(item, tuple) and item[0] == "T": lines.append(f".word {item[1]}+u{min(n, u + rnd.randint(1, 4))}")
+            elif isinstance(item, tuple): lines += [f"b{u}:"] + [x.replace("NEXT", f"b{u}e") for x in item[1]] + [f"b{u}e:"]
             else: lines.append(item.replace("LOOP", f"b{u}"))
     return "\n".join(lines + [f"u{n}:"])
-def randoms(n):
+def randoms(n, steps=False):
     done = 0
     while done < n:
         maps = [sum((rnd.randrange(10) if rnd.random() < .9 else rnd.randrange(10, 16)) << 4*k for k in range(4)) for _ in range(4)]
-        if case([random_program() for _ in range(4)], wave_random(rnd.choice([20, 200, 800]), rnd.choice([1, 3, 10, 60])),
-                maps, [rnd.randrange(16) for _ in range(4)]): done += 1
+        if case([random_program(steps) for _ in range(4)], wave_random(rnd.choice([20, 200, 800]), rnd.choice([1, 3, 10, 60])),
+                maps, [rnd.randrange(16) for _ in range(4)], ods=[rnd.randrange(16) for _ in range(4)], polys=[rnd.randrange(65536) for _ in range(4)]): done += 1
 
-h = check_hand(); check_alu_hand(); check_age(); nj = check_jumps(); na = sweep(); randoms(60)
+h, _ = check_hand(HAND, HAND_WAVE, maps=[0xF210], trks=[1])
+h2, ref = check_hand(HAND2, HAND2_WAVE, ods=[8], polys=[0x8005])
+assert ref.acts == [(t + S + 16 & (1 << 22) - 1, b << 5 | a) for t, b, a in HAND2_ACTS], [(hex(t), bin(a)) for t, a in ref.acts]
+h += h2; assert h > 100
+# RUN stops at 7. W3 is not connected and reads 1. W0 is 0 from T = 10 on
+h += check_hand("""
+ mov CNT, 9
+ones: step in=W3 chk loop=ones
+ jmp !run 15 no
+ step in=W3 chk
+ jmp !run 7 no
+ step adv=12 in=W0 chk       ;= T=12 LIN=0
+ jmp !run 1 no
+ jmp run 9 no
+ mov CNT, 7
+zeros: step in=W0 chk loop=zeros
+ jmp !run 7 no
+ jmp run 15 no
+ halt
+no: mov OSR, 0xDEAD
+""", HAND_WAVE, maps=[0xF210])[0]
+check_alu_hand(); check_age(); nj = check_jumps(); na = sweep(); randoms(60); randoms(180, True)
 (OUT / "count.txt").write_text(f"{ncase}\n")
 
 # --------------------------------------------------------------------------- 3. words for the illegal test
-# The list "Illegal words" of docs/isa.md, spelled out. 1 = illegal, 0 = legal and finishes, 2 = legal, but not built yet
+# The list "Illegal words" of docs/isa.md, spelled out. 1 = illegal, 0 = legal and finishes, 2 = legal, but not built yet, 3 = legal, may have to wait
 L = []
 def words(kind, base, free, n=3):
     for _ in range(n): L.append((base | rnd.randrange(1 << 32) & free, kind))
-for m in range(8): words(1 if m > 4 else 2, 1 << 29 | m << 22, 0x1E3FFFFF)
+for m in range(8): words(1 if m > 4 else 3, 1 << 29 | m << 22, 0x1E3FFFFF)
 for c in range(32): words(1 if c > 24 else 0, 2 << 29 | c << 24, 0x00FFFFFF)
 for op in range(8):
     for d in range(8):
@@ -325,7 +506,7 @@ words(2, 5 << 29, 0x03FFFFFF)
 for t in range(8): words(1 if t in (1, 2, 3) else 2, 5 << 29 | 1 << 26 | t << 21, 0x031FFFFF)
 for fn in (2, 3):
     for r in range(8): words(1 if r == 7 else 2, 5 << 29 | fn << 26 | r << 23, 0x007FFFFF)
-words(2, 5 << 29 | 4 << 26, 0x03FFFFFF); words(2, 0, 0x1FFFFFFF, 6)
+words(2, 5 << 29 | 4 << 26, 0x03FFFFFF); words(3, 0, 0x1FFFFFFF, 40)
 for fn in range(8): words(1 if fn > 2 else 0, 6 << 29 | fn << 26, 0x003FFFFF)      # bits 25:22 are for the bench's pokes
 words(1, 7 << 29, 0x1FFFFFFF, 20)
 (OUT / "words.txt").write_text("".join(f"{w:x} {k}\n" for w, k in L))
@@ -439,8 +620,73 @@ st_back: nop
  mov Y, 9
  halt
 """
+D += """
+; waiting for long, falling behind
+w_long: wait fall W0
+ mov X, GAP
+ wait rise W0
+ mov Y, GAP
+ halt
+w_tmo: wait fall W0 tmo=245760 -> w_t1
+ halt
+w_t1: wait low W0
+ halt
+w_high: wait low W0 esc=W1 -> w_h1
+ halt
+w_h1: mov Y, 5
+ halt
+w_catch: jmp txempty w_catch
+ wait fall W0
+ mov X, GAP
+ mov Y, 6
+ wait rise W0
+ halt
+w_step: jmp txempty w_step
+ step adv=4 in=W0
+ mov Y, 7
+ halt
+w_drive: step a=W1:0
+w_d1: jmp txempty w_d1
+ step adv=8 a=W1:1 b=W2:0
+ halt
+w_gone: jmp txempty w_gone
+ wait any W0
+ mov X, GAP
+ mov Y, 8
+ halt
+w_trk: jmp txempty w_trk
+ mov PER, 100
+ sync 100
+ step trk
+ mov Y, 9
+ halt
+react: wait rise W0
+ step adv=1 a=W1:1
+ halt
+read: jmp txempty read
+ mov CNT, 100
+ step adv=8 in=W0
+read1: step adv=8 in=W0 loop=read1
+ halt
+"""
 a = isa.assemble_source(D)
 (OUT / "directed.txt").write_text("".join(f"P {k:x} {w:x}\n" for k, w in sorted(a.words.items())) +
                                   "".join(f"L {n} {k:x}\n" for n, k in a.labels.items()))
+
+# --------------------------------------------------------------------------- 5. real programs
+# IO is not built yet (Y7), so its words become a nop that tells the bench what to do: 10 push, 12 pull, 13 irq
+def real(name, out, **defs):
+    a = isa.assemble_source((HERE.parent / "programs" / f"{name}.hs").read_text(), defs=defs)
+    words = {}
+    for k, w in a.words.items():
+        if w >> 29 == 5:
+            fn = w >> 26 & 7
+            assert fn in (0, 1, 4)
+            w = 6 << 29 | {0: 12, 1: 10, 4: 13}[fn] << 22 | (w & 3 if fn == 4 else w >> 24 & 3)
+        words[k] = w
+    (OUT / f"{out}.txt").write_text("".join(f"P {k:x} {w:x}\n" for k, w in sorted(words.items())))
+real("uart_rx", "uart_rx_slow"); real("uart_rx", "uart_rx_fast", P=20, F=0)
+real("spi_ctrl", "spi_fast"); real("spi_ctrl", "spi_slow", H=30)
+real("uart_autobaud", "autobaud")
 print(f"gen_core: {ncase} cases, {nins} instructions expected. By hand: {h} values, {len(ALU_HAND)} ALU results, {nj} jumps. "
       f"{na} ALU sweeps, {len(L)} words for the illegal test")

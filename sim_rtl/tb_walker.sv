@@ -39,7 +39,8 @@ module tb_walker;
       .rd_req(rd_req[g]), .rd_addr(rd_addr[10*g +: 10]), .rd_gnt(rd_gnt[g]), .rd_data(dout),
       .ask(ask[g]), .q(q[g]), .settled(settled[g]), .wires(wires[g]), .covers(covers[g]), .n_ok(n_ok[g]), .n_time(n_time[g]),
       .n_wires(n_wires[g]), .over(over[g]), .trk_known(trk_known[g]), .trk_gap(trk_gap[g]), .trk_old(trk_old[g]),
-      .trk_time(trk_time[g]), .take(take[g]), .recentre(recentre[g]), .t_new, .renew(renew[g]), .renew_gap, .renew_entry,
+      .trk_time(trk_time[g]), .take(take[g]), .at_last(), .hunt_set(1'b0), .hunt_free(1'b0),
+      .hunt_mask(4'd0), .may_retreat(1'b1), .recentre(recentre[g]), .t_new, .renew(renew[g]), .renew_gap, .renew_entry,
       .renew_pos, .mark_set(mark_set[g]), .mark_clr(mark_clr[g]), .mark_t, .mark_old(1'b0), .jump(jump[g]), .j_mark(mk[jfrom]), .mark(mk[g]));
   end endgenerate
 

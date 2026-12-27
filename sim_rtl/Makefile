@@ -20,8 +20,9 @@ BLOCKS  := fifo actq pads mem walk50
 # Long benches come in parts with their own random numbers, so that make -j runs them side by side.
 LOGPARTS := log.0 log.1 log.2 log.3 log.4 log.5
 WPARTS  := walker.0 walker.1 walker.2 walker.3 walker.4 walker.5 walker.6
-# core: 0 to 3 programs, 4 illegal words, 5 start, marks and overtaking, 6 to 10 long sleeps. core2 is the build with two threads.
-CPARTS  := core.0 core.1 core.2 core.3 core.4 core.5 core.6 core.7 core.8 core.9 core.10
+# core: 0 to 3 programs, 4 illegal words, 5 start, marks and overtaking, 6 to 10 long sleeps,
+# 11 reaction time, 12 and 13 long WAITs, 14 real programs. core2 is the build with two threads.
+CPARTS  := core.0 core.1 core.2 core.3 core.4 core.5 core.6 core.7 core.8 core.9 core.10 core.11 core.12 core.13 core.14
 C2PARTS := core2.0 core2.1 core2.2 core2.3 core2.4
 PARTS   := $(LOGPARTS) $(WPARTS) $(CPARTS) $(C2PARTS)
 # Verilator cannot build in a folder whose path has a space, so its files go to the system's folder for temporary files.
@@ -59,7 +60,7 @@ $(WPARTS): $(VW)/tb_walker
 	@$(VW)/tb_walker +part=$(subst .,,$(suffix $@)) +verilator+seed+$(subst walker.,1,$@) > $(B)/$@.log; cat $(B)/$@.log
 	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
 core: $(CPARTS) $(C2PARTS)
-CSRC    := tb_core.sv $(S)/hs_core.v $(S)/hs_walker.v $(S)/hs_log.v $(S)/hs_fifo.v $(S)/hs_log_mem.v $(S)/hs_prog_mem.v $(S)/hs_sram_bb.v
+CSRC    := tb_core.sv $(S)/hs_core.v $(S)/hs_actq.v $(S)/hs_pads.v $(S)/hs_walker.v $(S)/hs_log.v $(S)/hs_fifo.v $(S)/hs_log_mem.v $(S)/hs_prog_mem.v $(S)/hs_sram_bb.v
 $(VW)/core/tb_core: NT = 4
 $(VW)/core2/tb_core: NT = 2
 $(VW)/core/tb_core $(VW)/core2/tb_core: $(CSRC)
@@ -86,7 +87,7 @@ v2005:
 lint:
 	@verilator --lint-only -Wall -Wno-MULTITOP $(S)/*.v && echo "PASS lint"
 	@verilator --lint-only -Wall -Wno-MULTITOP +define+HS_TRACE $(S)/*.v && echo "PASS lint with HS_TRACE"
-	@verilator --lint-only -Wall -GNT=2 --top-module hs_core $(S)/hs_core.v $(S)/hs_walker.v && echo "PASS lint of two threads"
+	@verilator --lint-only -Wall -GNT=2 --top-module hs_core $(S)/hs_core.v $(S)/hs_walker.v $(S)/hs_actq.v $(S)/hs_fifo.v && echo "PASS lint of two threads"
 
 clean:
 	rm -rf $(B) $(VW)
