@@ -5,12 +5,13 @@ Addr Word     Turns Source
 003  31000000     4 wait low W3
 004  61840008     5 mov CNT, 8
 005  12003780     6 step adv=30 a=W2:bit
-006  22691000     7 wait rise W0 in=W1 esc=W3 -> idle
-007  4200000b     8 jmp decnz more
-008  a4000000     9 push
-009  a0000000    10 pull
-00a  61840008    11 mov CNT, 8
-00b  22811000    12 wait fall W0 esc=W3 -> idle
-00c  12003480    13 step adv=REACT a=W2:bit
-00d  4a000000    14 jmp pin3 idle
-00e  40000006    15 jmp bit
+006  4a000000     7 jmp pin3 idle
+007  22691000     8 wait rise W0 in=W1 esc=W3 -> idle
+008  4200000c     9 jmp decnz more
+009  a4000000    10 push
+00a  a0000000    11 pull
+00b  61840008    12 mov CNT, 8
+00c  22811000    13 wait fall W0 esc=W3 -> idle
+00d  12003480    14 step adv=REACT a=W2:bit
+00e  4a000000    15 jmp pin3 idle
+00f  40000007    16 jmp bit

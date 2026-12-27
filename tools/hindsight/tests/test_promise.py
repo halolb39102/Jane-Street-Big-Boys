@@ -17,7 +17,7 @@ def observe(words, seed, *, edges=(), data=(), length=512, stop_on_halt=True, ec
     chip.start(0, 0)
     chip.th[0].tx.extend(data)
     if echo:
-        chip.start(1,32,map=[1,2,3,4])
+        chip.start(1,32)
     traces = [[], []]
     anchors = [0,0]
     scheduled = {}
@@ -83,7 +83,7 @@ def test_200_generated_programs_under_20_independent_stall_patterns():
 
 @pytest.mark.parametrize("path",sorted(PROGRAMS.glob("*.hs")), ids=lambda p:p.stem)
 def test_every_program_under_20_stall_patterns(path):
-    words=assemble(path.read_text())
+    words=assemble(path.read_text(), defs={"TWO": "1"} if path.stem == "uart_echo" else {})
     # Supply a finite host transaction, then allow enough quiet wire for all
     # finite work to complete. Receive programs get a timestamped pulse train.
     passive=path.stem in {"uart_rx","uart_echo","uart_autobaud","manchester_rx","spi_target","i2c_target"}
@@ -92,10 +92,13 @@ def test_every_program_under_20_stall_patterns(path):
         changes = [(440, 1021)] + [(clk, value & ~2) for clk, value in changes]
     if path.stem == "spi_target":
         changes = [(440, 1015)] + [(clk, value & ~8) for clk, value in changes]
-    config=dict(edges=changes, data=[1,0x55],length=16000,
+    # The external log here is fixed. Supply all ones to avoid inventing
+    # arbitration against our own output in the controller's write phase.
+    data = [1,0xff] if path.stem == "i2c_ctrl" else [1,0x55]
+    config=dict(edges=changes, data=data,length=16000,
                 stop_on_halt=False,echo=path.stem=="uart_echo")
     ref, baseline_faults=observe(words,-1,**config)
-    assert ref[0][0]
+    assert ref[0][0] and not baseline_faults
     for seed in range(20):
         got,faults=observe(words,seed,**config)
-        assert baseline_faults or faults or got==ref,(path.stem,seed)
+        assert faults or got==ref,(path.stem,seed)

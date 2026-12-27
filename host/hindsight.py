@@ -116,8 +116,8 @@ class Hindsight:
         # LOG_SEQ is only 11 bits. After two wraps distinguish unwritten
         # slots by monotonicity from the newest entry, allowing idle stamps.
         raw = self.io.read(2,0,1024)
-        result = []
         newer = None
+        count = 0
         for i in range(1024):
             word = raw[(seq-1-i)&1023]
             stamp = word >> 10
@@ -128,10 +128,16 @@ class Hindsight:
                 if not 0 < delta <= 1<<19:
                     break
                 ticks -= delta
-            result.append((ticks,word&1023))
+            raw[(seq-1-i)&1023] = (ticks,word&1023)
             newer = stamp
-        origin = result[-1][0]
-        return [(((t-origin)*50+1)//3,pins) for t,pins in reversed(result)]
+            count += 1
+        origin = raw[(seq-count)&1023][0]
+        result = []
+        for index in range(seq-count, seq):
+            t, pins = raw[index&1023]
+            raw[index&1023] = None
+            result.append((((t-origin)*50+1)//3,pins))
+        return result
 
     def to_vcd(self, history, path):
         with open(path,"w") as out:
@@ -169,6 +175,7 @@ class _Thread:
         mapping = sum((pins[i] if i<len(pins) else 15) << (4*i) for i in range(4))
         mapping |= sum(1<<(16+w) for w in set(open_drain)) | trk<<20
         self.d.io.write(0,16+4*self.n,[mapping,poly,start])
+        self.d._write(3,0x111 << self.n)
         self.d._write(1,1<<self.n)
         self.d.running |= 1<<self.n
         return self

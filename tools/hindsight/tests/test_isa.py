@@ -290,7 +290,7 @@ def test_push_to_thread_waits_for_capacity_then_delivers_exactly_once():
 def test_long_blocked_fifo_then_sync_recovers_without_lost():
     c,t=machine(5<<29,T=263)
     c.now=REACH+20
-    assert not c.execute(t) and t.T==320
+    assert not c.execute(t) and t.T==263 and t.too_old
     t.tx.append(42)
     c.now+=4
     assert c.execute(t)
@@ -463,7 +463,67 @@ def test_wait_with_no_timeout_survives_many_quiet_wraps():
     c.mem[0]=1<<29|1<<25
     c.start(0,0)
     c.run(3*(CLOCK_MASK+1))
-    assert c.th[0].pc==0 and not c.faults()
+    assert c.th[0].pc==0 and c.th[0].too_old and not c.faults()
     c.run(12,1022)
     assert c.th[0].T==0 and c.th[0].ev==1 and not c.faults()
 
+
+@pytest.mark.parametrize("word", [7 << 29, 5 << 29 | 1 << 26 | 1 << 21,
+                                  6 << 29 | 7 << 26])
+def test_illegal_preempts_ahead_limit_and_produces_no_trace(word):
+    c, t = machine(word, T=(AHEAD+200)<<4)
+    trace = []
+    c.on_retire = trace.append
+    c.clock()
+    assert t.illegal and not t.run and t.pc == 0 and not t.retired and not trace
+
+
+def test_overwritten_wait_recovers_without_sampling_or_taking_escape():
+    c, t = machine(1<<29 | 1<<25 | 1<<21 | 1<<16 | 1<<9 | 12,
+                   ev=2, to=1, gap=4, ISR=33)
+    c.lt, c.lv = list(range(1200)), [1022,1023]*600
+    c.now = 1200
+    assert c.execute(t) and t.lost and t.pc == 1
+    assert (t.time,t.ev,t.to,t.gap,t.ISR) == (1199<<4,0,0,M16,33)
+
+
+@pytest.mark.parametrize("read", [3<<29 | 7<<19, 3<<29 | 8<<19,
+                                  2<<29 | 22<<24, 1<<14])
+def test_renewed_sync_requires_new_tracked_edge_only_for_tracking_reads(read):
+    c,t = machine(4<<29 | 4<<26 | 24, gap=33)
+    c.now = REACH + 128
+    c.lt, c.lv = [0,c.now-10], [1023,1022]
+    assert c.execute(t) and not t.lost
+    c.now += 40
+    c.mem[1] = 1<<18
+    assert c.execute(t) and not t.lost
+    c.mem[2] = read
+    assert c.execute(t) and t.lost
+    if read >> 29 == 3:
+        assert t.X == M16
+
+
+def test_stale_place_survives_adv_until_sync_or_recovery():
+    c,t = machine(4<<29 | 3200)
+    c.now = REACH+100
+    assert c.execute(t) and t.too_old and not t.lost
+    c.lt,c.lv = [0,c.now-10], [1023,1022]
+    c.mem[1] = 1<<18
+    assert c.execute(t) and t.lost and not t.too_old and t.time==(c.now-10)<<4
+
+
+def test_frozen_time_does_not_age_thread():
+    c,t = machine(1<<18)
+    c.frozen = True
+    c.now = REACH+100
+    assert c.execute(t) and not t.lost and not t.too_old
+
+
+def test_full_push_preserves_old_fractional_time_even_after_wrap():
+    c,t = machine(5<<29 | 1<<26, T=267)
+    c.auto_drain = False
+    t.rx = [0]*4
+    c.now = CLOCK_MASK+200
+    assert not c.execute(t) and t.T==267 and t.pc==0 and t.too_old
+    t.rx.pop()
+    assert c.execute(t) and t.T==267 and not t.lost

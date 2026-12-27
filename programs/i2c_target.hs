@@ -1,5 +1,7 @@
 .def FULL 0
 .if FULL
+; Three turns per RX bit. On TX take SCL low 56 clocks after the fall,
+; then SYNC, set SDA and release SCL 32 clocks later (8 turns/bit).
 ; K6 target, FULL=1. W0=SCL, W1=SDA, both configured open drain.
 ; ADDRESS selects the seven-bit address. Reserve MEM_BASE..MEM_BASE+MEM_MASK.
 .def ADDRESS 0x50

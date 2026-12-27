@@ -110,3 +110,12 @@ def test_faults_and_echo(stall):
             b.dev = [lambda t,_: {0:0} if 180<=t<260 else {}]
             b.run(1000)
             assert uart_decode(b.rec,0,60) != [255]  # no TX readback
+
+
+@pytest.mark.parametrize("parity",[1,2])
+def test_bad_parity_drops_frame_and_resumes(parity):
+    corrupt = frame(0x53,8,parity,1)
+    corrupt[-2] ^= 1
+    data,irqs = capture(prog("uart_rx",P=20,F=0,PARITY=parity),
+                        corrupt + frame(0x92,8,parity,1),20)
+    assert data == [0x92] and [n for _,n in irqs] == [1]

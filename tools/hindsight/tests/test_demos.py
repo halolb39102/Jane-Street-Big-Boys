@@ -58,3 +58,48 @@ def test_id_and_verify():
     d.io.read = lambda *args:[0]
     with pytest.raises(RuntimeError,match="HSD1"):
         d.connect()
+
+
+def test_board_spi_mode_zero_header_dummy_clock_and_fifo_width():
+    from host.hindsight import BoardSPI
+
+    class Port:
+        def __init__(self):
+            self.level = 64
+            self.bits = []
+
+        @property
+        def value(self):
+            return self.level
+
+        @value.setter
+        def value(self, level):
+            if level & 16:
+                assert self.level == level ^ 16
+                self.bits.append((level >> 5) & 1)
+            self.level = level
+
+        def packet(self):
+            assert self.level == 64
+            return bytes(int("".join(map(str,self.bits[i:i+8])),2)
+                         for i in range(0,len(self.bits),8))
+
+    class Board:
+        ui_in = Port()
+        uo_out = Port()
+
+    spi = BoardSPI(Board())
+    spi.tt.uo_out.level = 16
+    assert spi.read(2,0x321) == [0xffffffff]
+    assert spi.tt.ui_in.packet() == bytes.fromhex("23 21 00 00 00 00 00")
+    spi.tt.ui_in.bits.clear()
+    spi.write(3,2,[0xab,0xcd])
+    assert spi.tt.ui_in.packet() == bytes.fromhex("b0 02 ab cd")
+
+
+def test_start_clears_only_own_sticky_faults():
+    io = Host()
+    d = Hindsight(io).connect()
+    io.chip.th[0].lost = io.chip.th[1].late = 1
+    assert not d.thread(0).start().flags()["lost"]
+    assert d.thread(1).flags()["late"]

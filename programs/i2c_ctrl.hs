@@ -1,5 +1,7 @@
 .def FULL 0
 .if FULL
+; Write loop 10 turns/bit. From SCL rise to next low, sample +14 then
+; branch, advance and drive in three turns. Read loop 10 turns/bit.
 ; K6 controller, FULL=1. W0=SCL, W1=SDA, both configured open drain.
 ; Commands: 1 START, 2 WRITE count bytes..., 3 READ count, 4 STOP.
 ; Replies: one 0 (ACK) or 1 (NACK) per written byte, and one byte per read.
@@ -157,8 +159,13 @@ clear_high:
         adv HIGH_REST
         jmp lin cleared
         jmp decnz clear_low
+        ; No STOP is possible while SDA is held low. Report once and
+        ; wait for actual release instead of retrying on a queued count.
         mov X, 4
-        jmp fail
+        irq 2
+        push x
+        wait high W1
+        jmp idle
 cleared:
         step a=W0:0
         step adv=DATA a=W1:0

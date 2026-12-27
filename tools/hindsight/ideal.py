@@ -13,6 +13,7 @@ class Thread:
     def __init__(s, i):
         s.i = i; s.run = False; s.pc = 0; s.time = 0; s.X = s.Y = s.OSR = s.ISR = s.CNT = s.CRC = s.PER = s.PERF = 0
         s.poly = 0; s.stuffn = 0; s.runl = 0; s.lastb = 0; s.te = 0; s.gap = M16; s.to = s.mis = s.lin = 0; s.ev = 0
+        s.too_old = False; s.mark_tracking_lost = False
         s.wait_cursor = None; s.tracking_lost = False; s.mark = None; s.origin = 0; s.seed_edge = None; s.mark_edge = None; s.map = [0, 1, 2, 3]; s.od = 0; s.trk = 1; s.q = deque(); s.tx = deque(); s.rx = []; s.rxlvl = None
         s.late = s.lost = s.illegal = 0; s.drv = [None]*4; s.wout = [None]*4; s.dl = None; s.trace = []; s.retired = 0
 
@@ -108,7 +109,10 @@ class Chip:
                     if t.run and t.wait_cursor is not None:
                         last = wake - 1 - ((wake - 1 - t.i) & 3)
                         if last >= s.now:
-                            s.maxlag = max(s.maxlag, last - (t.time >> 4))
+                            lag = last - (t.time >> 4)
+                            if not (s.frozen or s.replay) and lag > REACH:
+                                t.too_old = True
+                            s.maxlag = max(s.maxlag, lag)
                 s.now = wake
 
     # --- log -------------------------------------------------------------
@@ -152,9 +156,13 @@ class Chip:
                 for w, _ in acts:
                     s.resolve(t.map[w])
         t = s.th[c & 3]
+        if t.run and not (s.frozen or s.replay) and c - (t.time >> 4) > REACH:
+            t.too_old = True
         if t.run and not s.stall(c, t.i):
             pc, ir = t.pc, s.mem[t.pc]
-            if s.execute(t):
+            # HALT retires, an illegal instruction stops without a trace.
+            halt = ir >> 26 == (6 << 3 | 1)
+            if s.execute(t) and (t.run or halt):
                 t.wait_cursor = None
                 t.retired += 1
                 if s.on_retire:
@@ -198,9 +206,6 @@ class Chip:
     def per(s, t): return t.PER << 4 | t.PERF
     def execute(s, t):
         w = s.mem[t.pc]; op = w >> 29; H = s.replay_h if s.replay else s.now - s.lat; Tc = t.time >> 4
-        if not s.replay and Tc > s.now + AHEAD: return False
-        if not s.replay and s.now - Tc > REACH:
-            if op == 5 and w >> 26 & 7 < 2: t.time = (s.now - REACH) << 4; Tc = t.time >> 4      # blocked on a FIFO: T follows along
         npc = (t.pc + 1) & 511
         fn = w >> 26 & 7
         source = w >> 19 & 15
@@ -210,11 +215,15 @@ class Chip:
                    or op == 3 and ((w >> 23 & 7) == 7 or not immediate and source > 9)
                    or op in (4, 5) and fn > 4 or op == 6 and fn > 2
                    or op == 4 and fn == 1 and (w & 15) > 9
+                   or op == 5 and fn == 1 and (w >> 21 & 7) in (1, 2, 3)
                    or op == 5 and fn in (2, 3) and (w >> 23 & 7) == 7)
         if invalid:
             t.run = False
             t.illegal = 1
             return True
+        if not s.replay and Tc > s.now + AHEAD: return False
+        if not (s.frozen or s.replay) and s.now - Tc > REACH:
+            t.too_old = True
         reads_log = (op == 0 and w & 0x44000 or op == 1
                      or op == 2 and (w >> 24 & 31) in (7, 8, 9, 10, 22)
                      or op == 3 and not immediate and source == 7
@@ -224,33 +233,36 @@ class Chip:
             return False
         reads_gap = (op == 3 and not immediate and source == 8
                      or op == 4 and fn == 1 and (w & 15) == 8)
-        if t.tracking_lost and (reads_gap or reads_log):
-            if s.last_edge(t, Tc) is None:
-                t.lost = 1
-            else:
-                t.tracking_lost = False
+        needs_tracking = (reads_gap or op == 0 and w & 0x4000
+                          or op == 2 and (w >> 24 & 31) == 22
+                          or op in (3, 4) and reads_log)
+        when = Tc
         if reads_log:
-            when = Tc
             if op == 0:
                 advance = (0, s.per(t), s.per(t) >> 1, ((w >> 6) & 63) << 4)[w >> 12 & 3]
                 when = (t.time + advance) >> 4
-            if H < when:
-                return False
-            if op == 1 and t.wait_cursor is not None:
-                when = max(when, t.wait_cursor)
-            if not s.usable(s.idx(when)) or (not s.replay and op != 1 and s.now - when > REACH):
-                recovered = t.tracking_lost = True
+            place = t.wait_cursor if op == 1 and t.wait_cursor is not None else Tc
+            if not s.usable(s.idx(place)) or (op != 1 and t.too_old):
+                recovered = True
                 t.lost = 1
-                t.origin = s.lt[-1]
+                t.too_old = t.tracking_lost = False
+                t.origin = when = s.lt[-1]
                 t.seed_edge = None
-                if op == 0:
-                    t.time = (s.lt[-1] << 4) - advance
-                else:
-                    t.time = s.lt[-1] << 4
+                t.time = (when << 4) - (advance if op == 0 else 0)
                 Tc = t.time >> 4
                 if op == 1:
+                    t.ev = t.to = 0
+                    t.gap = M16
                     t.pc = npc
                     return True
+            elif H < when:
+                return False
+        if t.tracking_lost and needs_tracking:
+            if s.last_edge(t, when) is None:
+                t.lost = 1
+                t.gap = M16
+            else:
+                t.tracking_lost = False
         if op == 0:                                                     # STEP
             va, wa, vb, wb = w >> 26 & 7, w >> 24 & 3, w >> 21 & 7, w >> 19 & 3
             ine, ws, crc, trk, adv, imm, loop, back, lsb = w >> 18 & 1, w >> 16 & 3, w >> 15 & 1, w >> 14 & 1, w >> 12 & 3, w >> 6 & 63, w >> 5 & 1, w >> 1 & 15, w & 1
@@ -270,7 +282,10 @@ class Chip:
                     if v == 5: x = 1 - (1 if prev is None else prev)
                     if v == 6: x = (1 if t.drv[wi] is None else t.drv[wi]) if bit else 1 - (1 if t.drv[wi] is None else t.drv[wi])
                     prev = x; t.drv[wi] = 1 if x is None else x; acts.append((wi, x))
-                if acts and not s.replay: t.q.append((Tc, acts))
+                if acts and not s.replay:
+                    if t.too_old:
+                        t.late = 1
+                    t.q.append((min(Tc, s.now) if t.too_old else Tc, acts))
                 if bit is None and 7 in (va, vb): bit = t.CRC >> 15
                 if bit is not None and crc and not ine: s.runbit(t, bit); s.crcbit(t, bit)
             if ine:
@@ -303,6 +318,7 @@ class Chip:
                 t.wait_cursor = s.lt[k]
                 return False
             if hit > Tc or not ch == 0:
+                t.too_old = False
                 edge = s.last_edge(t, hit - 1)
                 t.gap = M16 if edge is None else min(M16, hit - edge); t.time = hit << 4
             t.ev = ch; t.to = 0
@@ -330,13 +346,28 @@ class Chip:
             fn = w >> 26 & 7
             if fn == 0: t.time += w & 0xfffff
             elif fn == 1: t.time += s.per(t) if w & 15 == 5 else s.reg(t, w & 15) << 4
-            elif fn == 2: t.mark = t.time; t.mark_edge = s.last_edge(t, Tc)
+            elif fn == 2:
+                t.mark = t.time if s.usable(s.idx(Tc)) else None
+                t.mark_edge = s.last_edge(t, Tc)
+                t.mark_tracking_lost = t.tracking_lost
             elif fn == 3:
                 owner = s.th[w >> 23 & 3] if w >> 25 & 1 else t
                 m = owner.mark
                 if m is None or not s.usable(s.idx(m >> 4)) or not s.replay and s.now - (m >> 4) > REACH: t.lost = 1
-                else: t.time = m; t.origin = m >> 4; t.seed_edge = owner.mark_edge
-            elif fn == 4: t.time = max(t.time, (s.now + (w & M16)) << 4)
+                else:
+                    t.time = m
+                    t.origin = m >> 4
+                    t.seed_edge = owner.mark_edge
+                    t.tracking_lost = owner.mark_tracking_lost
+                    t.too_old = False
+            elif fn == 4:
+                target = (s.now + (w & M16)) << 4
+                if t.too_old or not s.usable(s.idx(Tc)):
+                    t.origin = s.lt[-1]
+                    t.seed_edge = None
+                    t.tracking_lost = True
+                t.time = target if t.too_old else max(t.time, target)
+                t.too_old = False
         elif op == 5:                                                   # IO
             fn, lsb = w >> 26 & 7, w >> 25 & 1
             if fn == 0:

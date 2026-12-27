@@ -56,6 +56,7 @@ def controller(mode, half, delay=0, lag=0, stall=0, flash=False, fault=False):
     b.run(1500 + 100*half)
     assert peer.rx == data and peer.cs
     assert sum(p==3 and v==0 for _,p,v in b.chip.wave)==1
+    assert not (t.lost or t.illegal)
     if stall and t.late: return "LATE", None
     assert not (t.lost or t.late)
     return t.rx == peer.reply, peer.times[8]-peer.times[7]-2*half
@@ -69,19 +70,22 @@ def test_spi_modes(mode):
         assert ok
         result = controller(mode,half,stall=.3)[0]
         print("stall", result)
-        assert result in (True, "LATE")
+        assert result == ("LATE" if half == 4 else True)
     # Model pad+part delay rounded up to clocks. One clock each for
     # Bench propagation and the peer's observation of the output.
     for ns in range(0,41,5):
         delay = (60*(10+ns)+999)//1000
         assert controller(mode,4,delay-1)[0] == (delay+1 <= 4)
         assert controller(mode,4,delay-1,lag=2)[0]
+    # Next delay bin (45 ns device + 10 ns pads) misses the unshifted sample.
+    assert not controller(mode,4,3)[0]
+    assert controller(mode,4,3,lag=2)[0]
     assert not controller(mode,8,fault=True)[0]
 
 
 def test_flash():
     for p in (0,.3):
-        assert controller(0,8,stall=p,flash=True)[0]
+        assert controller(0,8,stall=p,flash=True)[0] is True
     assert not controller(0,8,flash=True,fault=True)[0]
 
 
@@ -99,7 +103,7 @@ def target(mode, half, count, stalls=0, abort=None):
     if abort is not None:
         t.tx.append(0)
         advance(120,base)
-        advance(100,base & ~8)
+        advance(10 if abort == -1 else 100,base & ~8)
         for _ in range(abort):
             advance(half,(base & ~8)^1)
             advance(half,base & ~8)
@@ -136,7 +140,7 @@ def target(mode, half, count, stalls=0, abort=None):
 
 @pytest.mark.parametrize("mode",range(4))
 def test_target(mode):
-    for i in range(8):
+    for i in range(-1,8):
         assert target(mode,40,2,abort=i)
     assert target(mode,60,4,.3)
     limit = next(h for h in range(18,35) if target(mode,h,32))

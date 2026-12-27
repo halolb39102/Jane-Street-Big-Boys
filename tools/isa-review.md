@@ -269,7 +269,9 @@ A native CRC-16 cannot directly check Ethernet CRC-32 or CAN FD CRC-17/21. Split
 
 ## Decisions before merge 1
 
-[The RTL author's 15 questions and proposals](https://github.com/halolb39102/Jane-Street-Big-Boys/blob/041485783f4e8963d2b3c6c92450831e8b4beece/docs/rtl-notes.md#4-questions-for-the-team) remain open. Treat the proposals as provisional in software. These **MEASURED** observations use the unmodified model at 62855fa with thread 0 and L=5.
+**Dec 27 update.** This section records the pre-merge evidence. [Team decisions Q1 through Q15](../docs/decisions.md) now supersede the provisional proposals below. In particular, a blocked FIFO operation keeps T unchanged.
+
+[The RTL author's 15 questions and proposals](https://github.com/halolb39102/Jane-Street-Big-Boys/blob/041485783f4e8963d2b3c6c92450831e8b4beece/docs/rtl-notes.md#4-questions-for-the-team) were open at review time. These **MEASURED** observations use the unmodified model at 62855fa with thread 0 and L=5.
 
 | Question | Small reproducer and observed result | Decision needed |
 |---|---|---|

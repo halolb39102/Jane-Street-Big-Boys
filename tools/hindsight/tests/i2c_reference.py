@@ -69,7 +69,7 @@ class I2CBench(Bench):
     def __init__(self, rise=0, **kwargs):
         super().__init__(**kwargs)
         self.rise = rise
-        self.release_at = [None, None]
+        self.release_at = [0, 0]  # Idle pull-ups settled before the first drive.
         self.readers = []
 
     def run(self, n):

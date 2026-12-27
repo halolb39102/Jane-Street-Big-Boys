@@ -41,12 +41,14 @@ Both decoders see the same edges. One carries on after measuring the shortest pu
 
 A PIO backed by a processor and sample memory can decode a stored capture too. Here the protocol thread reads the on-chip edge log directly. It can schedule a future response while catching up, provided it meets the deadline. [Design and prior work](docs/architecture.md) include Jefferson's virtual time, PTIDES, XMOS timed ports, PRET, logic analyzers and magic-trace. Other approaches include [Duet](https://github.com/gregorydaley1209/duet-asic), [Vernier](https://github.com/danieltyukov/jane-street-protocol-emulator) and a [table-driven emulator](https://github.com/mrnathanhumphrey-droid/protocol-emulator-asic).
 
+[I2C timing margins](docs/protocols.md#i2c-timing) cover the 100 and 400 kHz profiles with an independent controller and EEPROM model.
+
 ## Limits and status
 
 - **No silicon yet.** The [Phase 0 report](docs/spec.md#phase-0) covers the earlier fixed UART only. No final layout, proof or gate-level result for this programmable design is available here.
 - Each thread gets [one turn every four clocks](docs/isa.md#writing-programs-that-hold). Budget about 18 clocks from an edge to the first drive at 60 MHz. That is an estimate until RTL measurement.
 - The [SPI target tests](tools/hindsight/tests/test_spi.py) reached 1.5 MHz without stalls. A missed peer deadline need not set LATE. MISO release takes time.
-- Software follows [provisional answers](tools/isa-review.md#decisions-before-merge-1) pending team review. The [protocol draw](docs/protocols.md#the-draw) is pending.
+- The [model tests](tools/model-review.md) follow the [team decisions](docs/decisions.md). Replay of programs containing SYNC remains open. The [published draw rule](docs/protocols.md#the-draw) awaits the freeze and the Jan 9 round.
 
 [Add a protocol in 30 minutes](docs/tutorial.md) | [Board driver](host/README.md) | [Instruction set](docs/isa.md) | [Team and competition](docs/spec.md)
 

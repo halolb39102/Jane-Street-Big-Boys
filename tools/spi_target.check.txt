@@ -1,7 +1,7 @@
 programs\spi_target.hs:17:1: note: WAIT has neither timeout nor escape and can wait forever
 programs\spi_target.hs:39:1: warning: drive after PULL with no SYNC between
-programs\spi_target.hs:56:1: warning: drive after PULL with no SYNC between
+programs\spi_target.hs:57:1: warning: drive after PULL with no SYNC between
 programs\spi_target.hs:39:1: note: WAIT event at 003 to drive at 005: 2 turns, 22 clocks needed, 30 clocks advance
-programs\spi_target.hs:15:1: warning: WAIT escape at 006 to drive at 001: 2 turns, 22 clocks needed, advance unknown
-programs\spi_target.hs:56:1: note: WAIT event at 00b to drive at 00c: 1 turns, 18 clocks needed, 18 clocks advance
-programs\spi_target.hs:15:1: warning: WAIT escape at 00b to drive at 001: 2 turns, 22 clocks needed, advance unknown
+programs\spi_target.hs:15:1: warning: WAIT escape at 007 to drive at 001: 2 turns, 22 clocks needed, advance unknown
+programs\spi_target.hs:57:1: note: WAIT event at 00c to drive at 00d: 1 turns, 18 clocks needed, 18 clocks advance
+programs\spi_target.hs:15:1: warning: WAIT escape at 00c to drive at 001: 2 turns, 22 clocks needed, advance unknown

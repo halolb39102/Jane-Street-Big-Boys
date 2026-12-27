@@ -37,6 +37,7 @@ mov CNT, 8
 jmp change
 .else
 step adv=30 a=W2:bit
+jmp pin3 idle
 bit:
 .if CPOL
 wait fall W0 in=W1 esc=W3 -> idle
