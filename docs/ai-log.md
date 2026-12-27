@@ -16,6 +16,7 @@ Columns: date, task, tool, what it did, what it got wrong, how we checked.
 
 | Date | Task | Tool | What it did | What it got wrong | How we checked |
 |---|---|---|---|---|---|
+| Dec 26 | Y1, holes in the spec | Claude Opus 5.6 | Wrote docs/rtl-notes.md: pipeline, 15 spec questions, flip-flop count, latency budget (worst case 14 clocks, ESTIMATE) | The first ISA, also AI-written, raises a false LOST after a long pull, and its STEP that drives and samples is always LATE. The Y4 prompt's way of ageing marks can call a dead mark alive | Arithmetic in a script, and all 8 programs assembled. No RTL or simulation yet |
 
 ## Kaan
 

@@ -1,0 +1,255 @@
+# RTL notes
+
+Working notes for the Verilog in `src/`. Written before any RTL exists (prompt Y1), from `docs/isa.md`, `docs/interfaces.md` and `docs/architecture.md`. The reference model `ideal.py` was not opened.
+
+All cycle counts and flip-flop counts here are ESTIMATE, by arithmetic on a design that is not built. "isa:33" means line 33 of `docs/isa.md`.
+
+**The team must answer 15 questions before merge 1.** They are in [section 4](#4-questions-for-the-team). Q1 to Q5 matter most: Q1 makes our own `uart_tx.hs` raise a false LOST, and Q3 is needed for the first block of Y2.
+
+## Clock convention used on this page
+
+- Cycle `c` is the clock period in which the NOW register holds `c`.
+- Edge `c` is the rising edge that **ends** cycle `c`, where NOW goes from `c` to `c + 1`.
+
+The documents do not define this. See Q3.
+
+## 1. From pad to program, and back
+
+**In.** A pad changes. Flip-flop `s1` catches it at edge `t`, and `t` is the time the entry will carry. `s2` follows at edge `t+1`. In cycle `t+2`, `s2` (after WATCH) is compared with `last_pins`. They differ, so `{NOW - 2, pins}` goes into the burst FIFO at edge `t+2`. In cycle `t+3` the FIFO head is written to the log SRAM and also shown to the walkers. A walker that stands at the end of the log catches it in `next_time` and `next_pins` at edge `t+3`. From cycle `t+4` the core can see it.
+
+The waiting thread has been retrying its WAIT once every four clocks. On its next turn, stage S2 sees that `next` matches. S3 writes `T = t`, EV, GAP, TO and PC together, and the walker moves `next` into `cur`.
+
+**Out.** The next instruction, a STEP, computes `T + advance` in S2. In S3 it pushes `{time, action}` into the thread's action queue and updates the `driven` bits. The queue compares its head with NOW. One edge before the action is due, it changes `val` and `oe`. `hs_pads` merges the four threads, and its output registers `pad_out` and `pad_oe` change at edge `T`. Those drive the pads directly.
+
+So an input passes `s1`, `s2`, FIFO, `next`, `T`. An output passes a queue slot, `val`/`oe`, `pad_out`/`pad_oe`.
+
+## 2. The pipeline
+
+| Stage | Cycle | Reads | Computes | Written at the closing edge |
+|---|---|---|---|---|
+| S0 | `c`, with `c[1:0] = i` | PC of thread `i` | program memory address | SRAM starts the read |
+| S1 | `c+1` | SRAM output, registers of thread `i` | operand selection | IR and operands, into the S2 registers |
+| S2 | `c+2` | S2 registers, walker `i`, queue full, FIFO full/empty, H | new T, ALU, conditions, one signal `go` | results and `go`, into the S3 registers |
+| S3 | `c+3` | S3 registers | write enables = `go` | all state of thread `i`, queue push, FIFO push/pop. Or nothing |
+
+**Is an instruction finished before the next one reads?** Thread `i` writes at edge `c+3`, so new values are visible from cycle `c+4`. Its next instruction reads PC in S0, cycle `c+4`, and the other registers in S1, cycle `c+5`. Both see the new values. PC has no cycle to spare, the other registers have one.
+
+| Cycle | c | c+1 | c+2 | c+3 | c+4 | c+5 |
+|---|---|---|---|---|---|---|
+| thread i | S0 | S1 | S2 | S3, writes | S0, reads new PC | S1, reads new registers |
+| thread i+1 | | S0 | S1 | S2 | S3 | S0 |
+
+This argument covers a thread's own registers only. Three things cross between threads, and "one thread per stage" does not protect them: another thread's mark (Q7), a FIFO shared by two writers (Y7), and `st` into another thread's code.
+
+**Two checks in S2 use state that can change before S3.**
+- Queue full: only this thread pushes to its queue, so "not full" stays true.
+- An input FIFO has other writers (host, `push tN`). The full check and the push must agree on one owner. This is for Y7.
+
+## 3. Reading the instruction set line by line
+
+### The nine cases from the prompt
+
+| Case | Line that settles it | Result |
+|---|---|---|
+| STEP that waits | isa:58 "When waiting, step 1 is undone." isa:33 "An instruction that cannot finish changes nothing" | Settled. T, OSR, ISR, CRC, RUN, CNT, LIN, MIS, `driven` and PC all stay. See trap A |
+| STEP that drives and samples, horizon not there | isa:58 puts both checks before step 3, isa:59 "Put the drives in the queue" | Settled: nothing is queued until both checks pass, so nothing is queued twice. But the result is always LATE: **Q2** |
+| Event and escape in the same entry | isa:86 "a change on an escape wire comes first, or in the same entry" | Settled. Escape wins, nothing is sampled |
+| Event exactly at T + timeout | isa:85 "(an event exactly there counts)" | Settled. The event wins. A timeout may be declared only once H >= T + timeout |
+| WAIT high or low, already true | isa:83 "finish at once if already true at `T` (T does not move, EV = 0)" | Partly. GAP, TO and the sample are not mentioned: **Q8** |
+| trk, last edge older than PER | isa:62 "if AGE < PER" | Settled. T does not change. AGE = PER does not re-centre either. How sixteenths count: **Q11** |
+| BACK, entry overwritten | isa:121 "If the entry is gone or older than 2^20 clocks: LOST, T stays" | Settled for T. What the thread reads afterwards is not: **Q4** |
+| Compare near the wrap | isa:27 "All time comparisons are signed and wrap" | Settled. Example below |
+| PER/2 with odd sixteenths | none | **Q15**. We propose rounding down |
+
+**Wrap example**, with H = NOW - 4 and a thread that samples at T = NOW + 4:
+
+| NOW | H | T | H - T, signed | Signed: ready? | Unsigned `H >= T` |
+|---|---|---|---|---|---|
+| 0x3FFFFE | 0x3FFFFA | 0x000002 | -8 | no, right | yes, **wrong** |
+| 0x000005 | 0x000001 | 0x000002 | -1 | no, right | no |
+| 0x000006 | 0x000002 | 0x000002 | 0 | yes, right | yes |
+
+In Verilog: subtract in 22 bits, then test bit 21 of the difference. Never write `<` on two times.
+
+### Other lines where two engineers could differ
+
+| Line | What is open | Question |
+|---|---|---|
+| isa:23 | what a wire's last change is before any change was seen | Q5 |
+| isa:28, 29 | which NOW belongs to edge `t`; what an action does with sixteenths of T | Q3 |
+| isa:32 | LOST on threads that do not read the log; the instruction after a long `pull` | Q1 |
+| isa:32 against isa:33 | a waiting `pull` changes T, though "cannot finish changes nothing" | Q6 |
+| isa:35 | width and saturation of AGE | Q5 |
+| isa:54 | drive value 5 when drive A is nothing or release; value 6 on a wire never driven | Q10 |
+| isa:59 | A and B name the same wire | Q10 |
+| isa:60 | MIS on a wire this thread never drove | Q10 |
+| isa:61 | chk when the drive is a CRC bit | Q9 |
+| isa:84 to 86 | EV, GAP, TO on each way out of a WAIT | Q8 |
+| isa:110, 121, 142 and all tables | unused codes | Q12 |
+| isa:121 | another thread's mark | Q7 |
+| isa:142 | what `halt` does to actions still in the queue | Q13 |
+
+### Settled by the text, but easy to build wrong
+
+These need no decision. They are the traps I would expect in review.
+
+- **A. The walker needs the new T while the program still has the old one.** A STEP with an advance waits at the old T, but the walker can only become ready if it walks to the new one. The core must hand it the requested time. This is safe, because the thread will retry the same instruction with the same operands.
+- **B. A long WAIT breaks the "2^19 ahead" check.** T stays put during a WAIT. After 2^21 + 2^19/2 clocks, T - NOW has wrapped to +1,835,008 and the thread looks far ahead of NOW, so it would stall. The bad window is 1,572,864 clocks, or 26 ms, in every 70 ms. A UART receiver on a quiet line hits it. The check must be skipped once a WAIT has begun. That costs one flip-flop per thread.
+- **C. trk can move T backwards past other entries.** PER = 100, W0 changes at 1000, W1 at 1070, and a STEP lands on T = 1080. AGE is 80, so T becomes 1050. The walker stands on the W1 entry at 1070 and would never cover 1050 again: the thread hangs. The walker must remember the position of the last TRK entry and return to it (11 bits per thread, and a memory read).
+- **D. `mark` does not read a wire, so it must not wait for the horizon.** `spi_ctrl.hs` marks a time about 40 clocks ahead. If `mark` waited, the drives after it would all be LATE. So a mark saves the walker's present position, which is at or before the marked time, and `back` walks forward from there.
+- **E. Counting idle entries does not age a mark.** Prompt Y4 suggests it. Let a pad change every 500,000 clocks: that is under 2^19, so no idle entry is ever written. After 4,500,000 clocks a mark looks 305,696 clocks old and passes as alive. Instead, compare NOW - MARK with 2^20 for one mark per clock, in turn, and keep a sticky "dead" bit. Each mark is checked every 4 clocks, and the signed difference stays correct for 2^20 clocks after the limit, so it cannot be missed.
+- **F. The time of the last TRK change is ambiguous after 2^22 clocks (70 ms).** An edge 2^22 + 50 clocks later would give GAP = 50, where isa:17 wants 65,535. The walker needs a sticky "older than 16 bits" bit, set as it passes entries. Entries are never more than about 2^19 clocks apart, so it sees every case.
+- **G. RUN needs the value of its bits.** `run n` asks if "the bits were 1" (isa:96). LIN is not the same bit when the thread transmits without sampling. One more flip-flop per thread.
+- **H. A thread sees its own drive one clock later at best.** The pad changes at edge T, so `s1` can catch it at T + 1. A sample at the same T reads the old wire and sets MIS.
+- **I. CNT = 0 before a loop or `decnz` gives 255 and jumps.** That is 256 rounds. `!decnz` still counts down.
+- **J. `loop` with distance 0 jumps to itself.** `uart_rx.hs` relies on it.
+
+## 4. Questions for the team
+
+Each has a proposal. None is decided. Kaan's model and this RTL must get the same answers.
+
+### Must be answered first
+
+**Q1. When exactly is LOST raised?** isa:32 raises it on any instruction more than 2^20 clocks behind NOW. This hits threads that never look at the log.
+- *Example 1.* `uart_tx.hs` waits in `pull` until NOW = 3,000,000. T is moved up to 1,951,424. Its next instruction runs at NOW = 3,000,004 and is 1,048,580 behind, 4 more than allowed: LOST. That instruction is the `sync` meant to repair T.
+- *Example 2.* The same thread waits in `pull` while SPI runs at 7.5 MHz on other pads. SCK makes 15 million entries per second, so the 1,024 entries are overwritten in 68 us and the thread's place is gone. One UART byte takes 87 us. "Two protocols at once" would raise LOST nearly every time.
+- *Proposal.* LOST is raised only by an instruction that needs the log: a sample, `trk`, `pin0-3`, `agelt`, reading AGE, WAIT, and `back`. It is raised if T is more than 2^20 behind (not for WAIT) or the entry is gone. `sync` gives the thread a fresh place at the end of the log. This fits the promise: "Losing log entries that a thread **still needs** raises LOST."
+
+**Q2. Is a STEP that both drives and samples allowed?** The sample needs H >= T, so the drive is queued at least 4 clocks after its time. By isa:29 it is always LATE.
+- *Example.* `step adv=8 a=W0:1 in=W2` with T = 1000 after the advance. The earliest check that passes is at NOW = 1004. The wire was due to change at 1000. The same holds for a drive with `trk`.
+- The assembler accepts it today. None of our 8 programs uses it.
+- *Proposal.* Keep the ISA as written and make the assembler refuse it. Two STEPs do the job: `step adv=8 a=W0:1`, then `step in=W2`. The other way is to queue the drive first and remember that it is done. That saves one instruction, but breaks "an instruction that cannot finish changes nothing", which the whole core rests on.
+
+**Q3. Which NOW is "clock edge T", and what happens to the sixteenths?** Zihong's tests connect directly to `hs_actq` and its `now` input, so one clock of disagreement fails all of them.
+- *Example.* An action with t = 100. If edge 100 is the one where NOW goes from 100 to 101, `val` must change one edge earlier, when `now` reads 99, so `hs_actq` compares `t` with `now + 1`. If edge 100 is the one where NOW becomes 100, it compares with `now + 2`.
+- *Proposal.* Edge `k` is the edge that ends the cycle in which NOW = k. Then `hs_actq` compares with `now + 1`, and the log stamps `NOW - 2`.
+- *Sixteenths.* T = 1000 15/16. Does the pad change at 1000 or 1001? *Proposal:* sixteenths are dropped, so 1000. Reading a wire at T also uses the whole part.
+
+**Q4. What does a thread read after LOST?** isa:33 would make a sample wait for ever, because its entry never returns. But isa:104 has a `lost` condition, so programs are meant to go on and test it.
+- *Example.* `step in=W0`, then `jmp lost fix`. If the STEP hangs, the jump is never reached.
+- *Proposal.* The instruction raises LOST and finishes. The walker moves to the newest entry and reads that. The value may be wrong, and the flag says so.
+
+**Q5. What are AGE and GAP when no TRK change is known, and how wide is AGE?**
+- *Example 1.* A thread starts and runs `mov X, AGE` before any edge. "Time from the last change" has no answer.
+- *Example 2.* The last edge was 65,540 clocks ago. Cut to 16 bits, AGE is 4, and `agelt 10` is true. GAP saturates by isa:17. AGE is not said to.
+- *Proposal.* AGE saturates at 65,535 like GAP. After a start, both read 65,535 and `trk` does nothing until a TRK change is seen. If the thread lost its place (Q1) and has seen no TRK change since, reading AGE or GAP or using `trk` raises LOST.
+
+### Needed before the core (Y5, Y6)
+
+**Q6. A `pull` or `push` that moves T breaks the promise without a flag.** T becomes NOW - 2^20, which depends on when the turn came.
+- *Example.* The byte arrives at NOW = 3,000,000 or, after one stall, is taken at 3,000,004. T is 1,951,424 or 1,951,428. A sample straight after that reads a different moment, and no flag is up.
+- *Proposal.* Say in isa.md that a `pull` or `push` that waited past 2^20 clocks acts like a `sync`. State that isa:33 has this one exception, and that the sixteenths become 0.
+
+**Q7. `back n`, to another thread's mark.** Three gaps:
+- *A race.* Thread 1 runs `back 0` near the moment thread 0 runs `mark`. A stall of one turn decides whether it gets the old or the new mark. This breaks the promise, and it is missing from the list at architecture.md:51. *Proposal:* the assembler marks `back n` like `txempty`. Programs send a byte with `push tN` first.
+- *Never marked.* MARK starts at 0, so `back` would jump to time 0. *Proposal:* LOST, T stays.
+- *Different TRK wires.* Thread 0 tracks P0, thread 1 tracks P3. After thread 1 runs `back 0`, whose last edge does AGE use? *Proposal:* the marking thread's, until thread 1 passes a change of its own TRK wires. The mark stores that time.
+
+**Q8. Which flags does each way out of a WAIT set?** Blank cells are not in the text.
+
+| Way out | T | EV | GAP | TO | sample |
+|---|---|---|---|---|---|
+| Event | event | set | set | 0 | yes |
+| High/low already true | stays | 0 | | | |
+| Timeout | T + timeout | | | 1 | |
+| Escape | event | set | set | | no |
+
+- *Example.* A WAIT times out, so TO = 1. The next WAIT leaves by its escape. Does `jmp to` still jump?
+- *Proposal.* What the text does not list does not change, with two exceptions: "already true" sets TO = 0 and does sample if asked, and an escape sets TO = 0. A timeout does not sample.
+
+**Q9. Does `chk` advance the CRC while the CRC itself is sent?** isa:61 feeds "the driven OSR bit". A drive of value 7 is not an OSR bit.
+- *Example.* CRC = 0xA000. `step adv=per a=W0:crc chk loop=...` should send 1, 0, 1. If nothing is fed, it sends 1, 1, 1, and every bit needs an extra `shl CRC, 1`.
+- *Proposal.* With value 7 and no sample, the driven CRC bit is fed. Then f = 0 and the CRC shifts left by one, so the next bit is ready and one STEP can send it all.
+
+**Q10. Corner cases of the drives.**
+- *Value 5, "opposite of drive A".* If A is release or nothing, what is its opposite? *Proposal:* a released wire counts as 1, so the opposite is low. If A is nothing, B does nothing. Value 5 on drive A does nothing. The opposite is taken before open drain is applied.
+- *Same wire twice.* `step a=W0:0 b=W0:1`. *Proposal:* B wins. The assembler refuses it.
+- *MIS on a wire never driven.* A new thread samples W0 = 0. Is MIS 0 or 1? Prompt Y6 says 0, isa.md is silent. *Proposal:* 0. It costs 4 flip-flops per thread. After a release, the wire counts as driven to 1, so a target that pulls it low sets MIS.
+- *NRZI on a wire never driven.* *Proposal:* it starts from 1.
+
+**Q11. Does "AGE < PER" count sixteenths?**
+- *Example.* PER = 520 13/16 and T is 520 5/16 after the edge. With sixteenths, T is re-centred. With whole clocks, 520 < 520 is false and it is not.
+- *Proposal.* Count sixteenths on both sides.
+
+**Q12. What do unused codes do?** Only group 7 is defined as illegal. Open: WAIT modes 5 to 7, conditions 25 to 31, ALU destination 7 and sources 10 to 15, TIME, IO and CTL functions above the listed ones.
+- *Example.* The word 0x59000000 has condition 25. Does it jump? Random programs in the lockstep test will hit this.
+- *Proposal.* All of them halt the thread and raise ILLEGAL, like group 7. The assembler never makes them.
+
+**Q13. What happens to queued actions on `halt`, and to STATUS on a start?**
+- *Example 1.* `i2c_ctrl.hs` ends with a release of both wires, `irq 2`, `halt`. If `halt` empties the queue, the bus may never be released. *Proposal:* after `halt` or ILLEGAL the queue still runs out and the wires keep their last value. Only a stop from the host releases them at once.
+- *Example 2.* LOST is set, and the host restarts the thread. Does `jmp lost` jump at once? *Proposal:* yes. "Starting a thread clears its flags" means the thread's own flags. STATUS changes only through CLEAR.
+
+### Quick to confirm
+
+**Q14. May LOST come early for a mark?** A mark may have saved an earlier entry than the one that covers it (trap D). That entry can be overwritten first, so `back` reports LOST although the needed entry still exists. *Example:* the walker is 3 entries behind when `mark` runs, so LOST can come 3 entries early. *Proposal:* allowed. The promise only covers runs with no flag. The lockstep test must stop comparing a thread at LOST.
+
+**Q15. Small ones.**
+- PER/2 rounds down to a sixteenth: 520 13/16 gives 260 6/16. Used for `adv=half` and for trk.
+- `push lsb x`: x wins.
+- `sync n`: n has 16 bits, as in the assembler. If T is later, its sixteenths stay. If NOW + n is later, they become 0.
+
+## 5. Flip-flops
+
+| Block | Flip-flops | How |
+|---|---|---|
+| Core, thread registers | 728 | 4 x 182: PC 9, T 26, X Y OSR ISR 64, CNT 8, PER 20, CRC 16, GAP 16, flags 10, RUN value 1, driven 4, ever driven 4, running 1, WAIT begun 1, T too old 1, GAP unknown 1 |
+| Marks | 288 | 4 x 72: T 26, alive 1, position 11, last TRK time 22, old 1, last TRK position 11 |
+| Core, pipeline registers | 300 | about 150 after S1 and 150 after S2. The least certain line |
+| Walkers | 460 | 4 x 115: current entry 43, next entry 33, last TRK time 22, position 11, status 6 |
+| Action queues | 564 | 4 x 141: 4 x 32, pointers 5, val and oe 8 |
+| Byte FIFOs | 296 | 8 x 37 |
+| Log, without burst FIFO | 111 | s1, s2 and last pins 30, NOW 22, idle count 19, position 11, frozen H 22, control 7 |
+| Log, burst FIFO | 263 | 8 x 32, pointers 7 |
+| Host, thread settings | 196 | 4 x 49: MAP 16, OD 4, TRK 4, POLY 16, START 9 |
+| Host, other registers | 71 | WATCH, LOGCTL, REPLAY, STATUS, IRQ |
+| Host, SPI | 96 | synchronizers, counters, 32 bits in, 32 bits out |
+| Pads and reset | 22 | |
+| **Total** | **3,395** | **24.7% above the sketch's 2,722** |
+
+**Why more than 20% above.** The sketch is not in the repo, so a block-by-block comparison is not possible. What can be said:
+- 136 come from this review: last TRK position in walker and mark (trap C), sticky age bits (traps B and F), RUN value, "ever driven", and status bits for Q1 and Q5.
+- The other 537 cannot be assigned. The likely places are the pipeline registers, the burst FIFO, and the saved state in the marks.
+
+**A cheap way back under 20%.** With writes always winning, at most one entry arrives and one leaves per clock, so the burst FIFO never holds more than one. Eight places are not needed. Two would do, which saves 192 flip-flops and gives 3,203, or 17.7% above. Y3 should prove this before cutting it.
+
+## 6. Latency budget
+
+From a pad caught at edge `t` to the earliest pad change it can cause, with `wait rise W0` followed by `step adv=N a=W1:1`:
+
+| Edge or cycle | What happens | Clocks |
+|---|---|---|
+| edge t | `s1` catches the pad | 0 |
+| edge t+1 | `s2` | 1 |
+| edge t+2 | compared, into the FIFO | 1 |
+| edge t+3 | FIFO head to SRAM and to the walker's `next` | 1 |
+| cycle t+4 to t+7 | the WAIT's S2 sees it. Depends on the thread's turn | 1 to 4 |
+| edge t+5 to t+8 | S3 writes T | (in the next line) |
+| edge t+9 to t+12 | S3 of the STEP pushes the action | 5 |
+| one edge later | `val` and `oe` change | 1 |
+| **edge t+11 to t+14** | **pad output changes** | 1 |
+
+| S2 of the WAIT falls on cycle | t+4 | t+5 | t+6 | t+7 |
+|---|---|---|---|---|
+| Smallest N without LATE | 11 | 12 | 13 | 14 |
+
+**The worst case is N = 14, against the 18 the programs assume.** Four clocks are spare. This also gives the horizon: in cycle `c` everything up to `c - 4` is visible, so **H = NOW - 4**. The model uses 5, which is allowed, because L changes only when things finish.
+
+**When it is worse:**
+- *Another pad changed just before.* `next` is then taken, and the new entry must come from the SRAM. That adds about 2 clocks, plus 1 for each other walker reading and 1 for each clock in which the log is being written. The four spare clocks cover the usual case, but not a wide busy bus.
+- *An extra register* between walker and core, if timing needs one: 1 clock, so N = 15.
+
+**Ways to save clocks:**
+
+| Change | Saves | Cost |
+|---|---|---|
+| Send the comparison result straight to the walkers and the SRAM, without the FIFO | 1 | The comparison is added to the SRAM's setup time. Also removes the FIFO's 263 flip-flops |
+| An action that is due goes past an empty queue | 1 | one more time comparison per thread, and a longer path out of S3 |
+| Push at the end of S2 | 1 | makes the longest path longer (new T, horizon, `go`, queue). Not advised |
+| Drop `s2` | 1 | unsafe: metastability. No |
+
+I would build none of these now. The first is worth another look in Y10, since it also saves area.
+
+## Not checked
+
+- Nothing was simulated or synthesized. The latency table needs the measurement in Y6, and the flip-flop counts need Y10.
+- Whether the model already behaves in one of these ways. Kaan has to answer that for each question, without reading `src/`.
