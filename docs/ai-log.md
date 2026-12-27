@@ -18,6 +18,7 @@ Columns: date, task, tool, what it did, what it got wrong, how we checked.
 |---|---|---|---|---|---|
 | Dec 26 | Y1, holes in the spec | Claude Opus 5.6 | Wrote docs/rtl-notes.md: pipeline, 15 spec questions, flip-flop count, latency budget (worst case 14 clocks, ESTIMATE) | The first ISA, also AI-written, raises a false LOST after a long pull, and its STEP that drives and samples is always LATE. The Y4 prompt's way of ageing marks can call a dead mark alive | Arithmetic in a script, and all 8 programs assembled. No RTL or simulation yet |
 | Dec 27 | Y2, small blocks | Claude Opus 5.6 | FIFO, action queue, pads, memories, four self-checking benches | The fixed port list hid a gap: a drive by a thread more than 2^21 clocks behind would look like a time in the future. The core must handle it (rtl-notes, section 7). Its first bench did not compile | 30,000 actions against an independent formula across the 22-bit wrap, both memories against IHP's model, ten planted bugs, all caught |
+| Dec 27 | Y3, the log | Claude Opus 5.6 | hs_log: time stamp, burst FIFO, freeze, shared read port. L = 4 | The RTL passed its first correct bench. The bench had four mistakes: it skipped a clock, reused a loop variable, and its readers were too slow for its own traffic, twice | 2.29 million clocks against the true history, all entries read back in order, time and memory wraps, seven planted bugs caught |
 
 ## Kaan
 

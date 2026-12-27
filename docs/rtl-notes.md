@@ -262,6 +262,16 @@ What other blocks must know. The document does not say these things, so tell me 
 - `hs_pads` ports are not in interfaces.md: `val[15:0]`, `oe[15:0]` with thread 0 in the low four bits, `map[63:0]`, `pad_out[9:0]`, `pad_oe[9:0]`.
 - Until Y9 puts all blocks under the top, `verilator --lint-only -Wall src/*.v` stops with MULTITOP, because each block is a top of its own. `make -C sim_rtl lint` adds `-Wno-MULTITOP`. Zihong's lint job needs the same until merge 3.
 
+### Y3: the log
+
+- **H = NOW - 4, so L = 4. MEASURED** in `sim_rtl/tb_log.v`: over 2.29 million clocks no change at or before H was missing from the memory, and a change at H + 1 was missing 210,226 times. L = 3 would be wrong.
+- **LOGDROP cannot come from the burst FIFO.** It gets at most one entry per clock and gives one away in every clock in which it is not empty, because writes win over reads. MEASURED: it never held more than 1. It has 8 places as planned. `FIFO_LOG2 = 1` would save 192 flip-flops (ESTIMATE, 6 x 32), a candidate for Y10.
+- The first entry is written in the fourth clock after reset, with NOW = 0 as its time. The host needs far longer than that to start a thread.
+- `hs_log` drives the memory's port but does not contain the memory. The host's access to log memory and replay mode are not built yet. They come with Y8 and Y11.
+- After a freeze has begun, H goes on for one clock to the last edge that was compared, and stays there.
+
+**Q17, for the team: what happens when a freeze ends?** interfaces.md does not say that it can end, or how. Example: freeze at NOW = 1000, end at NOW = 9000. W0 was high for clocks 3000 to 5000. Nothing in the log shows it, and a thread that samples at T = 4000 reads a wrong 0 with no flag of its own. What I built: the log writes an entry with the pins as they are at the end, goes on, and raises LOGDROP, because changes may be missing. It never happens unless the host clears the freeze. If the freeze should last until reset, one line changes. To settle before Y8. LOGDROP is also a fault, so with "freeze on any fault" switched on the log freezes again at once: the host must switch that off first.
+
 ## Not checked
 
 - Nothing was simulated or synthesized. The latency table needs the measurement in Y6, and the flip-flop counts need Y10.

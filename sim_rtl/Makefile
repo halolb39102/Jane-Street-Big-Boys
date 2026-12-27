@@ -17,13 +17,18 @@ RAMSRC  := $(RAM)/RM_IHPSG13_1P_512x32_c2_bm_bist.v $(RAM)/RM_IHPSG13_1P_1024x32
            $(RAM)/RM_IHPSG13_1P_core_behavioral_bm_bist.v
 IV      := iverilog -g2012 -Wall -Wno-timescale -DSIM -DFUNCTIONAL
 BLOCKS  := fifo actq pads mem
+# Long benches come in parts with their own random numbers, so that make -j runs them side by side.
+LOGPARTS := log.0 log.1 log.2 log.3 log.4 log.5
+PARTS   := $(LOGPARTS)
 
-all: $(BLOCKS) v2005 lint
+all: $(BLOCKS) $(PARTS) v2005 lint
 	@echo "ALL PASS"
 
 fifo: SRCS := $(S)/hs_fifo.v
 actq: SRCS := $(S)/hs_actq.v $(S)/hs_fifo.v $(S)/hs_pads.v
 pads: SRCS := $(S)/hs_pads.v
+log: $(LOGPARTS)
+$(B)/log.vvp: SRCS := $(S)/hs_log.v $(S)/hs_fifo.v $(S)/hs_log_mem.v $(RAMSRC)
 mem:  SRCS := $(S)/hs_prog_mem.v $(S)/hs_log_mem.v $(RAMSRC)
 
 $(BLOCKS):
@@ -31,6 +36,14 @@ $(BLOCKS):
 	@$(IV) -o $(B)/$@.vvp -s tb_$@ tb_$@.v $(SRCS)
 	@vvp -n $(B)/$@.vvp | tee $(B)/$@.log
 	@grep -q '^PASS tb_$@$$' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
+
+$(B)/%.vvp: tb_%.v $(S)/*.v
+	@mkdir -p $(B)
+	@$(IV) -o $@ -s tb_$* tb_$*.v $(SRCS)
+$(LOGPARTS): $(B)/log.vvp
+$(PARTS):
+	@vvp -n $(B)/$(basename $@).vvp +part=$(subst .,,$(suffix $@)) > $(B)/$@.log; cat $(B)/$@.log
+	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
 
 # The sources must be plain Verilog-2005.
 v2005:
@@ -42,4 +55,4 @@ lint:
 
 clean:
 	rm -rf $(B)
-.PHONY: all lint v2005 clean $(BLOCKS)
+.PHONY: all lint v2005 clean log $(BLOCKS) $(PARTS)
