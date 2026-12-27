@@ -34,9 +34,14 @@
   "//": "======== Two IHP memories, after TinyTapeout/ttihp-cmos5l-sram-example ========",
 
   "//": "Run Project.ExtendPowerStripes (librelane_plugin_sram_pdn.py) after the PDN generator.",
+  "//": "Project.SramIRDropReport is the normal IR drop report, on a private copy where the memories' LEFs have no",
+  "//": "blocked Metal4 between VDD! and VDDARRAY!. It fails if the GDS has metal there. Nothing else uses that copy.",
   "meta": {
     "flow": "Classic",
-    "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "OpenROAD.IRDropReport": "Project.SramIRDropReport"
+    }
   },
 
   "//": "Both at x = 3.36 + 115 x 11.24, so their power columns line up with each other and with the stripes.",

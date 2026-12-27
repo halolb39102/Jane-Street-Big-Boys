@@ -45,6 +45,35 @@ These need the artifact [GDS_logs](https://github.com/halolb39102/Jane-Street-Bi
 | Worst setup slack at each corner | MISSING |
 | Worst hold slack at each corner | MISSING |
 
+## Phase 1: trial of the two memories (branch `zihong/sram-trial`, never merged)
+
+8x4 tile, 16.67 ns, LOG `1024x32` and PROG `512x32` at x = 1295.96. Not passed yet: LVS, precheck and the gate-level test have not run.
+
+### Run 1: [gds 52148803118](https://github.com/halolb39102/Jane-Street-Big-Boys/actions/runs/52148803118), Dec 27, 2026, commit `4b8b232`, failed
+
+MEASURED, from that run's `GDS_logs`. LibreLane 3.1.0.
+
+| Check | Result | Where |
+|---|---|---|
+| 1. Stripes on both memories | 18 VPWR and 18 VGND on each | `22-project-extendpowerstripes` |
+| 2. LVS | not reached | |
+| 3. IR drop report | failed on VPWR: 32 x PSM-0043, then PSM-0069. VGND not checked | `58-openroad-irdropreport` |
+| 4. Precheck | skipped by GitHub | |
+| 5. Gate-level read-back | skipped by GitHub | |
+| 6. Timing | met at all three corners, see below | `57-openroad-stapostpnr` |
+
+| Corner | Setup slack | Hold slack | LOG clock to output, max | PROG clock to output, max |
+|---|---|---|---|---|
+| slow, 1.08 V, 125 C | 8.44 ns | 0.60 ns | 7.68 ns | 6.76 ns |
+| typical, 1.20 V, 25 C | 11.65 ns | 0.28 ns | 4.59 ns | 4.03 ns |
+| fast, 1.32 V, -40 C | 12.12 ns | 0.11 ns | 2.82 ns | 2.48 ns |
+
+Routing DRC errors: 0. Antenna violations: 0.
+
+**Why it failed.** In each power column, the pin `VDD!` ends and `VDDARRAY!` starts 6.64 um further up. The LEF marks the gap as blocked Metal4. Our VPWR stripes feed both pins and cross it, and the OpenROAD in LibreLane 3.1.0 calls that a short. The PDK's GDS has no Metal4 in the gap in any of the 32 columns of either memory (MEASURED on PDK `e73adb4`). Others report the same on the unmodified example: [issue 1](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example/issues/1), [issue 4](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example/issues/4). We saw no answer from the maintainers.
+
+**What we changed.** `Project.SramIRDropReport` in `librelane_plugin_sram_pdn.py` replaces the stock IR drop step. It runs the stock analysis on a private copy of the layout whose memory LEFs have those gaps opened. It fails if the GDS has metal in a gap, or if the two pins are on different nets. Routing, LVS, precheck and the final files still use the PDK's own LEF and GDS. It has not run in OpenROAD yet: run 2 is its first real test.
+
 ## Running LibreLane on your own computer
 
 Not tried yet, so there is no comparison with GitHub's result.
