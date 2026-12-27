@@ -1,0 +1,16 @@
+Addr Word     Turns Source
+000  90000018     1 idle: sync 24
+001  0e000000     2 step a=W2:z
+002  a0000000     3 pull
+003  31000000     4 wait low W3
+004  61840008     5 mov CNT, 8
+005  12003780     6 step adv=30 a=W2:bit
+006  22691000     7 wait rise W0 in=W1 esc=W3 -> idle
+007  4200000b     8 jmp decnz more
+008  a4000000     9 push
+009  a0000000    10 pull
+00a  61840008    11 mov CNT, 8
+00b  22811000    12 wait fall W0 esc=W3 -> idle
+00c  12003480    13 step adv=REACT a=W2:bit
+00d  4a000000    14 jmp pin3 idle
+00e  40000006    15 jmp bit

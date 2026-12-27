@@ -1,42 +1,53 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+# Hindsight
 
-# Tiny Tapeout Verilog Project Template
+A protocol program can rewind the chip's [recording of pin changes](docs/architecture.md) and decode a message using information it learned after the first byte arrived.
 
-- [Read the documentation for project](docs/info.md)
+```text
+                 program time T        now
+                       v                v
+past  [ 1,024 timestamped changes       ] [ four queued drives ]  future
+           ^           |                    per thread
+           +-- BACK ---+
+          MARK
+```
 
-## What is Tiny Tapeout?
+## Try it
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+With Git and Python 3.11, run these commands in an empty directory. The software is currently on the team's software branch.
 
-To learn more and get started, visit https://tinytapeout.com.
+```sh
+git clone --branch kaan/software https://github.com/halolb39102/Jane-Street-Big-Boys.git
+cd Jane-Street-Big-Boys
+python -m tools.demos.first
+```
 
-## Set up your Verilog project
+[Example with seed 0](tools/demos/first.py) in the Python model. The default run draws another integer bit period.
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+```text
+It heard you the first time
+Measured 3161 clocks/bit (18981.3 baud)
+Forward only 12/16  |  Rewind 16/16  Hello, hindsight
+Missing a one-bit pulse in the first 24 intervals - 0/1000 random texts
+```
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+Both decoders see the same edges. One carries on after measuring the shortest pulse. The other returns to the first start bit. We count correct trailing characters. The estimate needs a one-bit pulse and enough transitions. Stop checks catch some wrong guesses.
 
-## Enable GitHub actions to build the results page
+| Measured in the model | Evidence |
+|---|---|
+| 10,000 received bytes per rate across five UART formats | [Independent frames and clock offsets](tools/hindsight/tests/test_uart.py) |
+| At 10 Mbit/s the slow decoder recovered 153 consecutive 0x55 bytes and flagged loss at 154 | [Run `python -m tools.demos.burst`](tools/demos/burst.py) |
+| A timeout replayed from the last 1,024 entries | [Run `python -m tools.demos.fault` to write fault.vcd](tools/demos/fault.py) |
+| Four SPI modes, both roles | [Peer tests](tools/hindsight/tests/test_spi.py) and [timing limits](docs/protocols.md) |
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+A PIO backed by a processor and sample memory can decode a stored capture too. Here the protocol thread reads the on-chip edge log directly. It can schedule a future response while catching up, provided it meets the deadline. [Design and prior work](docs/architecture.md) include Jefferson's virtual time, PTIDES, XMOS timed ports, PRET, logic analyzers and magic-trace. Other approaches include [Duet](https://github.com/gregorydaley1209/duet-asic), [Vernier](https://github.com/danieltyukov/jane-street-protocol-emulator) and a [table-driven emulator](https://github.com/mrnathanhumphrey-droid/protocol-emulator-asic).
 
-## Resources
+## Limits and status
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+- **No silicon yet.** The [Phase 0 report](docs/spec.md#phase-0) covers the earlier fixed UART only. No final layout, proof or gate-level result for this programmable design is available here.
+- Each thread gets [one turn every four clocks](docs/isa.md#writing-programs-that-hold). Budget about 18 clocks from an edge to the first drive at 60 MHz. That is an estimate until RTL measurement.
+- The [SPI target tests](tools/hindsight/tests/test_spi.py) reached 1.5 MHz without stalls. A missed peer deadline need not set LATE. MISO release takes time.
+- Software follows [provisional answers](tools/isa-review.md#decisions-before-merge-1) pending team review. The [protocol draw](docs/protocols.md#the-draw) is pending.
 
-## What next?
+[Add a protocol in 30 minutes](docs/tutorial.md) | [Board driver](host/README.md) | [Instruction set](docs/isa.md) | [Team and competition](docs/spec.md)
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+Run `python -m pytest tools -q` with pytest installed. Assemble a program with `python -m tools.hindsight.asm programs/spi_target.hs --check --list target.lst --bin target.bin`.
