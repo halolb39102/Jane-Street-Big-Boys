@@ -24,7 +24,10 @@ WPARTS  := walker.0 walker.1 walker.2 walker.3 walker.4 walker.5 walker.6
 # 11 reaction time, 12 and 13 long WAITs, 14 real programs, 15 and 16 FIFOs and memory. core2 is the build with two threads.
 CPARTS  := core.0 core.1 core.2 core.3 core.4 core.5 core.6 core.7 core.8 core.9 core.10 core.11 core.12 core.13 core.14 core.15 core.16
 C2PARTS := core2.0 core2.1 core2.2 core2.3 core2.4
-PARTS   := $(LOGPARTS) $(WPARTS) $(CPARTS) $(C2PARTS)
+# host: 0 registers, 1 memories and FIFOs, 2 CS high after every bit, 3 to 9 one SCK rate each, 10 the fastest SCK
+HPARTS  := host.0 host.1 host.2 host.3 host.4 host.5 host.6 host.7 host.8 host.9 host.10
+H2PARTS := host2.0 host2.1 host2.2 host2.3
+PARTS   := $(LOGPARTS) $(WPARTS) $(CPARTS) $(C2PARTS) $(HPARTS) $(H2PARTS)
 # Verilator cannot build in a folder whose path has a space, so its files go to the system's folder for temporary files.
 VW      := $(or $(TMPDIR),/tmp)/hs_sim_$(shell echo "$(CURDIR)/$(B)" | cksum | cut -d' ' -f1)
 
@@ -75,6 +78,20 @@ $(CPARTS) $(C2PARTS):
 	@$(VW)/$(basename $@)/tb_core +part=$(subst .,,$(suffix $@)) +dir=$(B)/core +verilator+seed+1$(subst .,,$(suffix $@)) \
 	  > $(B)/$@.log; cat $(B)/$@.log
 	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
+host: $(HPARTS) $(H2PARTS)
+HSRC    := tb_host.sv $(S)/hs_host.v $(filter-out tb_core.sv,$(CSRC))
+$(VW)/host/tb_host: NT = 4
+$(VW)/host2/tb_host: NT = 2
+$(VW)/host/tb_host $(VW)/host2/tb_host: $(HSRC)
+	@mkdir -p $(@D)
+	@verilator --binary --timing -j 4 -O3 -Wno-fatal -Wno-lint -Wno-style -GNT=$(NT) --top-module tb_host \
+	  --Mdir $(@D) -o tb_host $(HSRC) > $(@D)/build.log 2>&1 || { grep -A4 -i error $(@D)/build.log | head -40; exit 1; }
+$(HPARTS): $(VW)/host/tb_host $(B)/core/count.txt
+$(H2PARTS): $(VW)/host2/tb_host $(B)/core/count.txt
+$(HPARTS) $(H2PARTS):
+	@$(VW)/$(basename $@)/tb_host +part=$(subst .,,$(suffix $@)) +dir=$(B)/core +verilator+seed+1$(subst .,,$(suffix $@)) \
+	  > $(B)/$@.log; cat $(B)/$@.log
+	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
 $(LOGPARTS):
 	@vvp -n $(B)/$(basename $@).vvp +part=$(subst .,,$(suffix $@)) > $(B)/$@.log; cat $(B)/$@.log
 	@grep -q '^PASS tb_' $(B)/$@.log && ! grep -q '^FAIL' $(B)/$@.log
@@ -87,8 +104,8 @@ v2005:
 lint:
 	@verilator --lint-only -Wall -Wno-MULTITOP $(S)/*.v && echo "PASS lint"
 	@verilator --lint-only -Wall -Wno-MULTITOP +define+HS_TRACE $(S)/*.v && echo "PASS lint with HS_TRACE"
-	@verilator --lint-only -Wall -GNT=2 --top-module hs_core $(S)/hs_core.v $(S)/hs_walker.v $(S)/hs_actq.v $(S)/hs_fifo.v && echo "PASS lint of two threads"
+	@verilator --lint-only -Wall -GNT=2 --top-module hs_core $(S)/hs_core.v $(S)/hs_walker.v $(S)/hs_actq.v $(S)/hs_fifo.v && verilator --lint-only -Wall -GNT=2 --top-module hs_host $(S)/hs_host.v && echo "PASS lint of two threads"
 
 clean:
 	rm -rf $(B) $(VW)
-.PHONY: all lint v2005 clean log walker core $(BLOCKS) $(PARTS)
+.PHONY: all lint v2005 clean log walker core host $(BLOCKS) $(PARTS)

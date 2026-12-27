@@ -43,13 +43,13 @@ module tb_core;
   wire [1:0] tr_tid;  wire [8:0] tr_pc;  wire [31:0] tr_ir;  wire [25:0] tr_T;
   wire [15:0] tr_X, tr_Y, tr_OSR, tr_ISR, tr_CRC;  wire [7:0] tr_CNT;  wire [19:0] tr_PER;  wire [3:0] tr_ev;
   hs_log #(.NT(NT)) log (.clk, .rst_n, .pads, .watch(10'h3FF), .freeze, .now, .horizon, .logdrop, .wr_valid, .seq, .wr_data,
-    .newest, .rd_req, .rd_addr, .rd_gnt, .rd_valid, .mem_en, .mem_we, .mem_addr, .mem_din);
+    .newest, .rd_req, .rd_addr, .rd_gnt, .rd_valid, .mem_en, .mem_we, .mem_addr, .mem_din, .h_req(1'b0), .h_we(1'b0), .h_addr(10'd0), .h_din(32'd0), .h_gnt());
   hs_log_mem #(.SRAM(0)) mem (.clk, .en(mem_en), .we(mem_we), .addr(mem_addr), .din(mem_din), .dout);
   hs_prog_mem #(.SRAM(0)) prog (.clk, .en(pm_en), .we(pm_we), .addr(pm_addr), .din(pm_din), .dout(pm_dout));
   hs_core #(.NT(NT)) core (.clk, .rst_n, .now, .horizon, .frozen(freeze), .seq, .newest, .wr_valid, .wr_data, .rd_req,
     .rd_addr, .rd_gnt, .rd_data(dout), .pm_en, .pm_addr, .pm_dout, .start, .stop, .start_pc, .map, .trk, .od, .poly, .lost_st, .in_push, .in_din, .in_full, .out_pop, .out_dout,
     .out_empty, .set_irq, .pm_we, .pm_din, .h_req, .h_we, .h_addr, .h_din, .h_gnt,
-    .running, .set_lost, .set_illegal, .set_freeze, .set_late, .val, .oe, .stall_req, .tr_valid, .tr_tid, .tr_pc, .tr_ir, .tr_T, .tr_X, .tr_Y,
+    .running, .set_lost, .set_illegal, .set_freeze, .set_late, .st_sel(6'd0), .st_val(), .val, .oe, .stall_req, .tr_valid, .tr_tid, .tr_pc, .tr_ir, .tr_T, .tr_X, .tr_Y,
     .tr_OSR, .tr_ISR, .tr_CRC, .tr_CNT, .tr_PER, .tr_to, .tr_lin, .tr_mis, .tr_ev);
 
   hs_pads outs (.clk, .rst_n, .val(16'(val)), .oe(16'(oe)), .map(64'(map)), .pad_out, .pad_oe);

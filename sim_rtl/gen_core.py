@@ -768,6 +768,10 @@ m_mem: ld Y, X, 0
  ld OSR, X, 0
  st Y, X, 500
  jmp m_mem
+h_echo: pull lsb
+ mov X, OSR
+ push x
+ jmp h_echo
 """
 a = isa.assemble_source(D)
 (OUT / "directed.txt").write_text("".join(f"P {k:x} {w:x}\n" for k, w in sorted(a.words.items())) +

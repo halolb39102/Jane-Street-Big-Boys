@@ -17,7 +17,7 @@ module tb_walker;
   wire [39:0] rd_addr;
   wire [9:0] mem_addr;
   hs_log log (.clk, .rst_n, .pads, .watch(10'h3FF), .freeze(1'b0), .now, .horizon, .logdrop, .wr_valid, .seq, .wr_data,
-              .newest, .rd_req, .rd_addr, .rd_gnt, .rd_valid, .mem_en, .mem_we, .mem_addr, .mem_din);
+              .newest, .rd_req, .rd_addr, .rd_gnt, .rd_valid, .mem_en, .mem_we, .mem_addr, .mem_din, .h_req(1'b0), .h_we(1'b0), .h_addr(10'd0), .h_din(32'd0), .h_gnt());
   hs_log_mem #(.SRAM(0)) mem (.clk, .en(mem_en), .we(mem_we), .addr(mem_addr), .din(mem_din), .dout);
 
   // per thread

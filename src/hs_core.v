@@ -92,6 +92,8 @@ module hs_core #(
     output reg  [NT-1:0]    set_illegal,
     output wire             set_freeze,
     output wire [NT-1:0]    set_late,
+    input  wire [5:0]       st_sel,     // space 4 of docs/interfaces.md: {thread, n}
+    output reg  [31:0]      st_val,
 
     // hs_pads
     output wire [4*NT-1:0]  val,
@@ -815,6 +817,29 @@ module hs_core #(
   endgenerate
 
   wire _unused = &{1'b0, t_ahead[24:0], h_age[21], h_age[19:0]};
+
+  // ================================================================== what the host can look at
+  // One value is taken in one clock. Two values of a running thread may come from different instructions.
+  wire [TW-1:0] h_t = st_sel[4 +: TW];
+  always @* begin
+    st_val = 32'd0;
+    if ((NT == 4) || !st_sel[5])
+      case (st_sel[3:0])
+        4'd0:    st_val[15:0] = x[h_t];
+        4'd1:    st_val[15:0] = y[h_t];
+        4'd2:    st_val[15:0] = osr[h_t];
+        4'd3:    st_val[15:0] = isr[h_t];
+        4'd4:    st_val[7:0]  = cnt[h_t];
+        4'd5:    st_val[15:0] = crc[h_t];
+        4'd6:    st_val[19:0] = {per[h_t], perf[h_t]};
+        4'd7:    st_val[25:0] = t[h_t];                       // with its sixteenths, like PER
+        4'd8:    st_val[25:0] = w_mark[75*h_t +: 26];
+        4'd9:    st_val[8:0]  = pc[h_t];
+        4'd10:   st_val[9:0]  = {f_run[h_t], f_ev[h_t], f_mis[h_t], f_lin[h_t], f_to[h_t]};
+        4'd11:   st_val[15:0] = gap[h_t];
+        default: ;
+      endcase
+  end
 
   // ================================================================== trace, for lockstep. Nothing above depends on it
 `ifdef HS_TRACE

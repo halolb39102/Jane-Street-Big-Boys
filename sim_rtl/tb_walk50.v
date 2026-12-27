@@ -18,7 +18,7 @@ module tb_walk50;
   reg [21:0] q = 0;
   hs_log log (.clk(clk), .rst_n(rst_n), .pads(pads), .watch(10'h3FF), .freeze(1'b0), .now(now), .horizon(horizon),
     .logdrop(logdrop), .wr_valid(wr_valid), .seq(seq), .wr_data(wr_data), .newest(newest), .rd_req({3'b0, req}),
-    .rd_addr({30'd0, ra}), .rd_gnt(gnt), .rd_valid(rd_valid), .mem_en(mem_en), .mem_we(mem_we), .mem_addr(mem_addr), .mem_din(mem_din));
+    .rd_addr({30'd0, ra}), .rd_gnt(gnt), .rd_valid(rd_valid), .mem_en(mem_en), .mem_we(mem_we), .mem_addr(mem_addr), .mem_din(mem_din), .h_req(1'b0), .h_we(1'b0), .h_addr(10'd0), .h_din(32'd0), .h_gnt());
   hs_log_mem #(.SRAM(0)) mem (.clk(clk), .en(mem_en), .we(mem_we), .addr(mem_addr), .din(mem_din), .dout(dout));
   hs_walker w (.clk(clk), .rst_n(rst_n), .map(16'h3210), .trk(4'h1), .no_age(1'b0), .now(now), .horizon(horizon), .seq(seq),
     .wr_valid(wr_valid), .wr_data(wr_data), .rd_req(req), .rd_addr(ra), .rd_gnt(gnt[0]), .rd_data(dout), .ask(ask), .q(q),

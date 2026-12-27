@@ -23,6 +23,8 @@
  * Freeze. In the first frozen period f nothing is compared any more. The last comparison was in period f-1, for edge
  * f-3. So H goes on to f-3 and stays there. When a freeze ends, changes in between were missed. The block then writes
  * an entry with the pins as they are now, and raises logdrop.
+ * The host reads the memory while the log is frozen, and fills it in replay mode. It comes after the writer and before the
+ * walkers: it asks once per 32 SCK, and a walker that waits a clock longer changes no result.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
@@ -51,6 +53,13 @@ module hs_log #(
     input  wire [10*NT-1:0] rd_addr,
     output reg  [NT-1:0]    rd_gnt,
     output reg  [NT-1:0]    rd_valid,
+
+    // The host's way to the memory. Hold h_req until h_gnt. hs_host asks only while the log is frozen or in replay mode
+    input  wire             h_req,
+    input  wire             h_we,
+    input  wire [9:0]       h_addr,
+    input  wire [31:0]      h_din,
+    output wire             h_gnt,
 
     // To hs_log_mem
     output wire             mem_en,
@@ -121,8 +130,8 @@ module hs_log #(
   integer      i;
   always @* begin
     rd_gnt   = {NT{1'b0}};
-    mem_addr = seq[9:0];
-    found    = wr_valid;
+    mem_addr = wr_valid ? seq[9:0] : h_addr;
+    found    = wr_valid || h_req;
     for (i = 0; i < NT; i = i + 1)
       if (!found && rd_req[i] && mask[i]) begin
         found     = 1'b1;
@@ -137,8 +146,9 @@ module hs_log #(
       end
   end
   assign mem_en  = found;
-  assign mem_we  = wr_valid;
-  assign mem_din = wr_data;
+  assign h_gnt   = h_req && !wr_valid;
+  assign mem_we  = wr_valid || (h_req && h_we);
+  assign mem_din = wr_valid ? wr_data : h_din;
 
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin

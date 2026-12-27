@@ -376,6 +376,30 @@ LOST was always raised when the walker could not keep up, and no wrong event was
 
 **Tests.** 5,638 random runs with 1,060,297 instructions, 16,936 bytes, 17,303 irq and 14,820 `st` agree with the reference, also while the host reads and rewrites unused program memory. 17 of 17 planted bugs are caught. The first version of the bench missed several of them: the host always wrote at the same phase of the turns, irq was not compared, and nothing counted the words that threads write.
 
+### Y8: the host link
+
+**The fastest SCK is clk / 7.2 = 8.33 MHz at 60 MHz (MEASURED**, `sim_rtl/tb_host.sv` part 10, 300 random transfers per rate, 10 ns of pads for both ways together, SCK high for half the time). The first errors come at clk / 7.15. The arithmetic gives the same: MISO changes at most 3 clocks after SCK fell, so half a period must be at least 3 x 16.67 + 10 = 60 ns.
+
+**The clk / 8 in interfaces.md is right, with little to spare.** Half a period is 66.7 ns, so 6.7 ns are left for the setup time of the controller and for slower pads (ESTIMATE). MEASURED at clk / 8 and seven other settings up to clk / 61: more than 1,000 transfers each without an error, read 5 ns before SCK rises. If the real pads take more than 10 ns, only reads suffer, and a slower SCK repairs it.
+
+**How it works.** SCK, MOSI and CS pass two flip-flops each. Two 32-bit registers change roles: one shifts, the other holds the word that is being written or was fetched ahead. MISO changes only after SCK falls, because `host/hindsight.py` reads it while SCK is high.
+
+**What the text does not say, as built:**
+- **A FIFO byte counts when its eighth bit has been read.** CS high before that leaves it in the FIFO. HOSTERR for an empty FIFO comes at the same moment. So a transfer that is cut off loses nothing.
+- Addresses do not wrap. Program memory from 512 and log memory from 1024 read 0 and ignore writes. The same holds for space 3 above address 3, with no HOSTERR.
+- "Any fault", for IRQ bit 4 and for the freeze, means a new event, not a STATUS bit that is still set. Otherwise bit 4 could not be cleared before STATUS.
+- T and MARK in space 4 have 26 bits: 22 of clocks and 4 of sixteenths, like the trace port.
+- Each word of space 4 is taken in one clock. Two words of a running thread can come from different instructions. Stop the thread first.
+- A freeze pin that is already high after reset is not a rising edge.
+
+**Q28, for the team: what does the log read while it is not frozen?** interfaces.md says "readable while frozen" and no more. Example: the host reads space 2 at address 0 while the log runs. Built: it reads 0, and no flag is raised.
+
+**Q17, still open, now with a register.** LOGCTL bit 0 is the state itself. The host, the pin, a fault or a program set it, and only the host clears it, by writing LOGCTL with bit 0 = 0. That raises LOGDROP. With bit 1 on, LOGDROP is a fault and freezes the log again at once. Example: a fault froze the log, and LOGCTL reads 3. Writing 2 ends the freeze for one or two clocks only. Write 0, and then 2.
+
+**For Y9.** `hs_log` gets `freeze = frozen | replay`. The log memory's port goes through `hs_log`, that of program memory through `hs_core`. `pin_irq`, `pin_fault`, `pin_running`, `frozen` and `miso` are flip-flops and can go straight to pads. **For Y11.** The registers of replay mode and the way to write the log are there. Replay itself is not.
+
+**Tests.** Every register, CS high after every bit from 0 to 112, 512 and 1,024 words in one burst, faults in the clock of a clear, all with the real core next to it. 18 of 18 planted bugs are caught. Three were missed at first: they need a memory that answers later than the 7 clocks the core takes at most (MEASURED), so the bench now also delays the answer by up to 40.
+
 ### Size so far
 
 MEASURED with Yosys 0.72+141, typical library for area, each block alone, before layout. No latches, `check -assert` clean.
@@ -384,15 +408,16 @@ MEASURED with Yosys 0.72+141, typical library for area, each block alone, before
 |---|---|---|---|---|---|
 | `hs_walker` with its mark | 1,627 | 214 | 0.0243 | 4 | 0.097 |
 | `hs_actq` | 526 | 143 | 0.0126 | 4 | 0.050 |
-| `hs_log` | 1,783 | 412 | 0.0328 | 1 | 0.033 |
+| `hs_log`, with the host's way in | 1,912 | 412 | 0.0338 | 1 | 0.034 |
+| `hs_host` | 1,722 | 381 | 0.0333 | 1 | 0.033 |
 | `hs_pads` | 612 | 20 | 0.0065 | 1 | 0.007 |
-| `hs_core` after Y7, with its 4 walkers, 4 queues and 8 byte FIFOs | 17,881 | 2,842 | 0.2965 | 1 | 0.297 |
-| Sum: core, log, pads | | | | | **0.336** |
+| `hs_core` after Y8, with its 4 walkers, 4 queues and 8 byte FIFOs | 18,848 | 2,842 | 0.3040 | 1 | 0.304 |
+| Sum: core, log, host, pads | | 3,655 | | | **0.378** |
 
-`hs_core` with two threads: 11,094 cells, 1,590 flip-flops, 0.175 mm². With four threads it was 0.171 mm² after Y5, without STEP, WAIT and the queues, and 0.265 mm² after Y6.
+`hs_core` with two threads: 11,308 cells, 1,590 flip-flops, 0.179 mm², and `hs_host` 0.025 mm². Thread state for the host costs 0.007 mm² in the core. With four threads it was 0.171 mm² after Y5, without STEP, WAIT and the queues, and 0.265 mm² after Y6.
 The rows of the walker and the queue were measured in Y4 and are inside the core's number.
 
-The sketch had 0.266 mm² for all logic. **The core, log and pads alone are above that now.** The host link is still to come. The limit is 0.45. Timing was not measured.
+The sketch had 0.266 mm² for all logic. **All blocks together are 42% above that.** Only the top (Y9) and replay (Y11) are missing. The limit is 0.45, and Y10 asks for an explanation above 0.35. Timing was not measured.
 
 ## Not checked
 

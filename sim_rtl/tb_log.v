@@ -15,7 +15,7 @@ module tb_log;
   wire [3:0]  rd_gnt, rd_valid;
   wire [9:0]  mem_addr;
   always #5 clk = ~clk;
-  hs_log dut (.*);
+  hs_log dut (.*, .h_req(1'b0), .h_we(1'b0), .h_addr(10'd0), .h_din(32'd0), .h_gnt());
   hs_log_mem #(.SRAM(SRAM)) mem (.clk(clk), .en(mem_en), .we(mem_we), .addr(mem_addr), .din(mem_din), .dout(dout));
 
   localparam N = 1 << 21;
