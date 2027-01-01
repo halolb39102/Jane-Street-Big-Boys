@@ -63,3 +63,33 @@ jobs:
 
       - name: Judges against each other, and planted errors
         run: cd test/judges && make
+
+  chip-on-model:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Install Icarus
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iverilog
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install cocotb
+        run: pip install -r test/requirements.txt
+
+      - name: The first chip test set, on the model
+        run: BACKEND=model SEED=${{ github.run_number }} python3 test/parallel.py test_chip
+
+      - name: 1,000 random programs, with full coverage
+        run: python3 test/lockstep.py --seed ${{ github.run_number }} --n 1000 --allow-holes
+
+      - name: The empty chip must fail every test
+        run: |
+          cd test
+          make BACKEND=empty > empty.log 2>&1 && exit 1
+          grep -E 'TESTS=[0-9]+ PASS=0 FAIL=[0-9]+ SKIP=0' empty.log

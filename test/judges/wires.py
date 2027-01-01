@@ -82,18 +82,20 @@ class Bench:
         return found
 
 
-def judged(fn):
-    """A cocotb test that gets a Bench, and fails if any judge still has a fault at the end."""
+def judged(fn, **options):
+    """A cocotb test that gets a Bench, and fails if any judge still has a fault at the end. options: cocotb.test()."""
 
     @functools.wraps(fn)
     async def run(dut):
         seed = int(os.environ.get("SEED") or random.SystemRandom().randrange(1 << 31))
-        cocotb.log.info(f"SEED={seed}   run again: SEED={seed} COCOTB_TEST_FILTER={fn.__name__} make")
+        backend = os.environ.get("BACKEND")
+        again = f"SEED={seed} COCOTB_TEST_FILTER={fn.__name__} make" + (f" BACKEND={backend}" if backend else "")
+        cocotb.log.info(f"SEED={seed}   run again: {again}")
         bench = Bench(seed)
         await fn(dut, bench)
         bench.expect()
 
-    return cocotb.test()(run)
+    return cocotb.test(**options)(run)
 
 
 class Wire:

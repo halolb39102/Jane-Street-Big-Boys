@@ -40,5 +40,5 @@ P8 and P9 have separate pins: `pads.wire[8]` goes into the chip, `pads.out[8]` c
 ## Not checked
 
 - I2C: tSP (spikes), bus capacitance and noise margins cannot be seen on a digital pad. No 10-bit addresses, no High-speed mode.
-- `tVD;DAT` and `tVD;ACK` do not count for a target that stretches the clock (note 3 of the table). `tSU;DAT` still does.
+- `tVD;DAT` and `tVD;ACK` do not count for a device that holds SCL low itself (note 3 of the table), so never for the controller. `tSU;DAT` still does.
 - sigrok compares the decoded data, not the timing. Nobody gives a second opinion on the measured times.

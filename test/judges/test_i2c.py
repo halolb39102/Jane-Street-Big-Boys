@@ -174,17 +174,26 @@ async def test_planted_data_too_early(dut, bench):
 
 @judged
 async def test_planted_data_too_late(dut, bench):
-    """Late but before the clock: tVD;DAT. Just before the clock: tSU;DAT as well."""
+    """Set-up time too short: tSU;DAT. The controller holds SCL low itself, so tVD;DAT does not apply to it."""
     for limits in SPEED:
         slow = replace(I2cTiming.for_mode(limits), low=3 * limits.vd_dat_max)
         c, *_ = bus(bench, limits, timing=replace(slow, data=1.2 * limits.vd_dat_max))
         await traffic(c)
-        kinds = {f.kind for f in bench.faults}
-        assert "tVD;DAT" in kinds and kinds <= {"tVD;DAT", "tVD;ACK"}, bench.faults
-        bench.faults.clear()
+        bench.expect()
         c, *_ = bus(bench, limits, timing=replace(I2cTiming.for_mode(limits), data=I2cTiming.for_mode(limits).low))
         await traffic(c)
         assert "tSU;DAT" in {f.kind for f in bench.faults}
+        bench.faults.clear()
+
+
+@judged
+async def test_planted_late_target(dut, bench):
+    """A target that does not hold SCL, and gives its bits late: tVD;DAT."""
+    for limits in SPEED:
+        c, *_ = bus(bench, limits, out_delay_ns=1.2 * limits.vd_dat_max,
+                    timing=replace(I2cTiming.for_mode(limits), low=3 * limits.vd_dat_max))
+        await traffic(c)
+        assert {f.kind for f in bench.faults} == {"tVD;DAT", "tVD;ACK"}, bench.faults
         bench.faults.clear()
 
 

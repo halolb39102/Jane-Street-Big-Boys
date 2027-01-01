@@ -1,0 +1,62 @@
+name: nightly
+# Long random runs. GitHub starts a schedule only from the default branch. Every job prints its seed.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  random:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what:
+          - test/lockstep.py --n 20000 --seed ${{ github.run_number }}00000
+          - test/lockstep.py --long
+          - test/pairs.py --n 20000 --seed ${{ github.run_number }}00000
+          - test/pairs.py --n 2000 --plant --fix-mark
+          - test/mutate.py model
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iverilog
+      - run: pip install -r test/requirements.txt
+      - run: python3 ${{ matrix.what }}
+
+  faults:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iverilog
+      - run: pip install -r test/requirements.txt
+      - name: 1,000 transfers per protocol, and every fault
+        run: BACKEND=model SEED=${{ github.run_number }} python3 test/parallel.py test_faults
+      - name: The table
+        if: always()
+        run: python3 test/fault_table.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Every fault test must fail for its planted error
+        run: python3 test/mutate.py faults
+
+  formal:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Yosys, sby and the solvers
+        uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Every proof, every cover, every planted bug
+        run: python3 formal/run.py --table | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Small changes in the RTL must break a proof
+        run: python3 test/mutate.py rtl --n 300 --seed ${{ github.run_number }}

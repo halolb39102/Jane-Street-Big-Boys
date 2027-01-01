@@ -45,7 +45,8 @@ class I2cChecker(Judge):
     Faults that are not times: start_stop_in_byte, void_message (START then STOP with no clock between).
     events: ("start",), ("restart",), ("byte", value, acknowledged), ("stop",)
 
-    tVD;DAT and tVD;ACK do not count for a target that stretches the clock (note 3 of the table): tSU;DAT does.
+    tVD;DAT and tVD;ACK do not count for a device that holds SCL low itself when it changes SDA (note 3 of the table):
+    nobody can clock before it lets go, so tSU;DAT counts.
     tSP, Cb and the noise margins cannot be seen on the pads, so they are not checked.
     """
 
@@ -65,7 +66,6 @@ class I2cChecker(Judge):
         self._sda_early = None  # SDA started to move while SCL was still falling
         self._sda_pending = False  # SDA is still moving
         self._late = None  # SCL rose past 30 % while SDA was still moving
-        self._puller, self._stretchers = None, set()
         scl.on_cross(self._on_scl)
         sda.on_cross(self._on_sda)
 
@@ -81,10 +81,8 @@ class I2cChecker(Judge):
 
     def _on_scl(self, percent, up, t):
         lim = self.limits
-        self._stretchers |= self.scl.holders - {self._puller}
         if not up and percent == 70:
             self._scl_is, self._scl_down70 = "falling", t
-            self._puller, self._stretchers = min(self.scl.holders, default=None), set()
             if self._active and not self._after_start:
                 self._measure("tHIGH", t - self._scl_up70, lim.high_min)
         elif not up:
@@ -153,7 +151,7 @@ class I2cChecker(Judge):
             if self._late is not None:
                 self._measure("tSU;DAT", self._late - t, lim.su_dat_min)
                 self._late = None
-            if self._active and self._scl_is in ("low", "rising") and self.sda.last_driver not in self._stretchers:
+            if self._active and self._scl_is in ("low", "rising") and self.sda.last_driver not in self.scl.holders:
                 ack = len(self._bits) == 8
                 self._measure("tVD;ACK" if ack else "tVD;DAT", t - self._scl_down30, None, lim.vd_ack_max if ack else lim.vd_dat_max)
 

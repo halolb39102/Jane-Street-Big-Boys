@@ -103,6 +103,72 @@ What these results do not say:
 - **LVS** does not look inside the memories. **Gate level** runs without delays.
 - **Timing** is for this test chip, which has almost no logic between the memories and the registers.
 
+## Phase 2: the real chip at 8x4, 60 MHz
+
+**Not started.** Nothing here has been run. `hs_core.v`, `hs_host.v` and the top came to `yisheng/rtl` on Dec 27 (`eee7224`). The trial needs a branch with that RTL and the settings below.
+
+| Date | Commit | Cells | Area | Setup slack | Hold slack | Run time | Result |
+|---|---|---|---|---|---|---|---|
+
+The last green commit to go back to is still `38b1640`, the fixed UART.
+
+### What the trial branch needs
+
+1. The RTL of `yisheng/rtl`.
+2. From `zihong/sram-trial`: `src/config.json`, `src/pdn_cfg.tcl`, `librelane_plugin_sram_pdn.py`, `odb_stripes.py`. In `MACROS` and `PDN_MACRO_CONNECTIONS`, the names `prog_sram` and `log_sram` must become the instance names in his top, with the path.
+3. `info.yaml`: remove the `# ` before the ten files, `clock_hz: 60000000`, `tiles: "8x4"`.
+4. The constraints below as `src/hindsight.sdc`, and in `src/config.json` both `"PNR_SDC_FILE": "dir::hindsight.sdc"` and `"SIGNOFF_SDC_FILE": "dir::hindsight.sdc"`. This file is in nobody's list in `docs/interfaces.md`, so it is only a draft here.
+
+### Draft of the constraints
+
+Made from LibreLane 3.1.0's [base.sdc](https://github.com/librelane/librelane/blob/3.1.0/librelane/scripts/base.sdc), which it replaces. Changed: the delays, and two exceptions. **Not run in any tool.**
+
+```tcl
+set period $::env(CLOCK_PERIOD)
+create_clock [get_ports clk] -name clk -period $period
+set clk [get_clocks clk]
+set_clock_uncertainty $::env(CLOCK_UNCERTAINTY_CONSTRAINT) $clk
+set_clock_transition  $::env(CLOCK_TRANSITION_CONSTRAINT)  $clk
+
+# Pads, mux and back take about 10 ns (Tiny Tapeout's estimate). Half of it on each side.
+# Outputs come straight from flip-flops, so they have room.
+set inputs [list]
+foreach p [all_inputs] { if {[get_property $p full_name] ne "clk"} { lappend inputs $p } }
+set_input_delay  5.0 -clock $clk $inputs
+set_output_delay 5.0 -clock $clk [all_outputs]
+
+# These go into two flip-flops in a row and have no relation to the clock. ena is not used.
+set_false_path -from [get_ports {ui_in[*] uio_in[*]}]
+# Only as far as the synchronizer. If rst_n reaches any other flip-flop directly, this line hides an error.
+set_false_path -from [get_ports rst_n]
+
+set drive [split $::env(SYNTH_DRIVING_CELL) "/"]
+set_driving_cell -lib_cell [lindex $drive 0] -pin [lindex $drive 1] [all_inputs]
+set_load [expr $::env(OUTPUT_CAP_LOAD) / 1000.0] [all_outputs]
+set_max_fanout $::env(MAX_FANOUT_CONSTRAINT) [current_design]
+if {[info exists ::env(MAX_TRANSITION_CONSTRAINT)]}  { set_max_transition  $::env(MAX_TRANSITION_CONSTRAINT)  [current_design] }
+if {[info exists ::env(MAX_CAPACITANCE_CONSTRAINT)]} { set_max_capacitance $::env(MAX_CAPACITANCE_CONSTRAINT) [current_design] }
+set derate [expr $::env(TIME_DERATING_CONSTRAINT) / 100.0]
+set_timing_derate -early [expr 1 - $derate]
+set_timing_derate -late  [expr 1 + $derate]
+
+if {[info exists ::env(OPENLANE_SDC_IDEAL_CLOCKS)] && $::env(OPENLANE_SDC_IDEAL_CLOCKS)} {
+    unset_propagated_clock [all_clocks]
+} else {
+    set_propagated_clock [all_clocks]
+}
+```
+
+Before use, check in the RTL that every `ui_in`, `uio_in` and `rst_n` bit ends in a synchronizer and nowhere else.
+
+### The decision on the memories
+
+Not made. For keeping them: run 2 of the trial passed LVS, IR drop and precheck, and gate level works. Against: the power scheme needs our corrected IR drop step, and is not proven in silicon. Missing: area and slack with the real logic. That comes from the first run.
+
+### Final run (Z11)
+
+Not started. It needs merge 4.
+
 ## Running LibreLane on your own computer
 
 Not tried yet, so there is no comparison with GitHub's result.

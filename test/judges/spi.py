@@ -152,8 +152,10 @@ class SpiController(Judge):
         sck.drive(name, self.cpol)
         mosi.drive(name, 0)
 
-    async def transfer(self, words, cut_ns=None):
-        """Send words and return the words read. With cut_ns, CS rises that long after it fell, whatever is going on."""
+    async def transfer(self, words, cut_ns=None, pause=None):
+        """Send words and return the words read. With cut_ns, CS rises that long after it fell, whatever is going on.
+
+        pause = (n, ns): the clock stands still for that long after its first n edges."""
         out = [bit_of(w, i, self.bits, self.lsb_first) for w in words for i in range(self.bits)]
         got, start = [], now()
         put = lambda bit: self.mosi.drive(self.name, bit)
@@ -179,6 +181,11 @@ class SpiController(Judge):
             elif i + 1 < len(out):
                 plan.append((second, lambda bit=out[i + 1]: put(bit)))
         end = self.lead + max(len(out) - 0.5, 0) * self.period + self.lag
+        if pause:
+            edges, ns = pause
+            stop = self.lead + (edges - 0.75) * self.period / 2
+            plan = [(t + ns if t > stop else t, action) for t, action in plan]
+            end += ns
         plan.sort(key=lambda step: step[0])
         if cut_ns is not None:
             plan, end = [step for step in plan if step[0] < cut_ns], cut_ns
